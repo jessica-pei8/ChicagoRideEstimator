@@ -1,0 +1,15 @@
+mode,feature,permutation_importance_mae
+taxi,distance_mi,1.3016352664579987
+taxi,duration_min,0.3927743694186858
+taxi,hour,0.014172961713902699
+taxi,day_of_week,-0.005093893557225004
+taxi,month,0.00019753984622161713
+taxi,pickup_zone,0.003875385747215687
+taxi,dropoff_zone,-0.005697257730495009
+tnp,distance_mi,0.13179388119777435
+tnp,duration_min,1.036783656857569
+tnp,hour,0.1292454267428016
+tnp,day_of_week,0.034832532619610834
+tnp,month,0.0
+tnp,pickup_zone,0.09936812891332991
+tnp,dropoff_zone,0.05375069294891688

@@ -1,0 +1,3 @@
+mode,source_rows,rows_since_2025,sample_rows,earliest_trip_start,latest_trip_start,sample_fraction
+taxi,5429389,5429389,27147,2025-01-01,2026-11-01 00:00:00,0.005
+tnp,15379149,15379149,76896,2026-01-01,2026-10-31 23:45:00,0.005

@@ -1,0 +1,19 @@
+# Local source data, processed samples, and address-derived cache files
+data/*
+!data/.gitkeep
+
+# Virtual environments
+.venv/
+venv/
+
+# Python and notebook caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
