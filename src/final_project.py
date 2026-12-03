@@ -304,7 +304,7 @@ def standardize_and_clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame
                 "tip": accepted_tip,
                 "extras": accepted_extras,
                 "total_cost": accepted_total,
-                "target_cost": accepted_fare + accepted_extras,
+                "target_cost": accepted_total - accepted_tip,
                 "pickup_zone": pickup.loc[keep].astype(str),
                 "dropoff_zone": dropoff.loc[keep].astype(str),
                 "is_shared": is_shared.astype(bool),
@@ -599,8 +599,8 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     )
     summary = trips.groupby("mode").agg(
         trips=("target_cost", "size"),
-        median_fare_plus_mandatory_charges=("target_cost", "median"),
-        mean_fare_plus_mandatory_charges=("target_cost", "mean"),
+        median_pre_tip_total=("target_cost", "median"),
+        mean_pre_tip_total=("target_cost", "mean"),
         median_total_including_tips=("total_cost", "median"),
         mean_total_including_tips=("total_cost", "mean"),
         median_distance_mi=("distance_mi", "median"),
@@ -633,7 +633,7 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
             label=f"{mode} (n={len(group):,})",
         )
     axes[1].set(
-        title="Fare plus mandatory charges vs distance",
+        title="Pre-tip trip total vs distance",
         xlabel="Trip distance (miles)", ylabel="Observed cost ($)",
         xlim=(0, trips["distance_mi"].quantile(0.99)),
         ylim=(0, trips["target_cost"].quantile(0.99)),
@@ -648,7 +648,7 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
             label=f"{mode} (n={len(group):,})",
         )
     axes[2].set(
-        title="Fare plus mandatory charges vs duration",
+        title="Pre-tip trip total vs duration",
         xlabel="Trip duration (minutes)",
         ylabel="Observed cost ($)",
         xlim=(0, trips["duration_min"].quantile(0.99)),
@@ -675,7 +675,7 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     ax.set(
         title="Median cost per mile by pickup hour",
         xlabel="Hour of day",
-        ylabel="Median fare plus mandatory charges ($/mi)",
+        ylabel="Median pre-tip total ($/mi)",
     )
     ax.legend(title="Mode")
     fig.tight_layout()
@@ -705,7 +705,7 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     ax.set(
         title="Median cost per mile by weekday",
         xlabel="Day of week",
-        ylabel="Median fare plus mandatory charges ($/mi)",
+        ylabel="Median pre-tip total ($/mi)",
     )
     ax.legend(title="Mode")
     fig.tight_layout()
@@ -732,7 +732,7 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     ax.set(
         title="Cost per mile by time-of-day bin (outliers hidden)",
         xlabel="Time bin and mode",
-        ylabel="Fare plus mandatory charges per mile ($/mi)",
+        ylabel="Pre-tip total per mile ($/mi)",
     )
     ax.set_xticks(positions, labels, rotation=30, ha="right")
     fig.tight_layout()
@@ -765,7 +765,7 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     ax.set(
         title="Median cost per mile for the most-sampled pickup zones",
         xlabel="Pickup community area / mode",
-        ylabel="Median fare plus mandatory charges ($/mi)",
+        ylabel="Median pre-tip total ($/mi)",
     )
     ax.tick_params(axis="x", labelrotation=60)
     fig.tight_layout()
@@ -868,7 +868,8 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
     (MODEL_DIR / "model_card.json").write_text(
         json.dumps(
             {
-                "target": "fare plus mandatory charges; tips excluded",
+                "target": "Trip Total minus tip (pre-tip total)",
+                "tip_policy": "Reported tips are excluded because they are discretionary and vary by rider.",
                 "features": MODEL_FEATURES,
                 "sample_fraction": sample_fraction,
                 "training_periods": {
@@ -962,9 +963,9 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
             (
                 f"- {mode.upper() if mode == 'tnp' else mode.title()} has "
                 f"{int(summary_by_mode.loc[mode, 'trips']):,} cleaned sample trips; "
-                f"median fare plus mandatory charges are "
-                f"${summary_by_mode.loc[mode, 'median_fare_plus_mandatory_charges']:.2f} "
-                f"(mean ${summary_by_mode.loc[mode, 'mean_fare_plus_mandatory_charges']:.2f}). "
+                f"median pre-tip total is "
+                f"${summary_by_mode.loc[mode, 'median_pre_tip_total']:.2f} "
+                f"(mean ${summary_by_mode.loc[mode, 'mean_pre_tip_total']:.2f}). "
                 f"Median trip distance is {summary_by_mode.loc[mode, 'median_distance_mi']:.2f} mi "
                 f"and median duration is {summary_by_mode.loc[mode, 'median_duration_min']:.1f} min."
             )
@@ -1006,7 +1007,7 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
         "## Limits",
         "",
         "- 2026 is incomplete; the time series describes the observed period, not year-over-year change.",
-        "- The target is fare plus listed mandatory charges; tips are excluded. Observed total including tips is secondary.",
+        "- The target is Trip Total minus reported tips (the pre-tip total). Tips are excluded because they are discretionary and vary by rider, making trip costs more consistent to compare.",
         "- Source data has community-area IDs but no official boundaries; the website's address matching uses a nearest-observed-centroid approximation.",
         "- The website estimates road distance and duration through public OSRM when a trip is submitted; route duration is not live traffic.",
         "- Historical estimates are not live fare quotes; surge/pricing changes may not be represented.",
@@ -1022,7 +1023,8 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
     card_lines = [
         "# Cost model card",
         "",
-        "- Target: fare plus listed mandatory charges; discretionary tips excluded.",
+        "- Target: Trip Total minus reported tips (the pre-tip total).",
+        "- Tip treatment: reported tips are excluded because they are discretionary and vary by rider.",
         "- Models: separate taxi and non-shared TNP estimators; linear distance/duration baseline and HistGradientBoostingRegressor candidate. The selected estimator is chosen by validation MAE.",
         "- Input features: distance, duration, start hour, day of week, month, pickup community area, and drop-off community area.",
         "- Split: earliest 60% of rows for training, next 20% for residual calibration, latest 20% for final chronological test.",

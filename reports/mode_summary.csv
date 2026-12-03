@@ -1,3 +1,3 @@
-mode,trips,median_fare_plus_mandatory_charges,mean_fare_plus_mandatory_charges,median_total_including_tips,mean_total_including_tips,median_distance_mi,median_duration_min,median_cost_per_mile,mean_cost_per_mile,median_cost_per_minute,mean_cost_per_minute
-taxi,25213,9.0,9.963214214889144,10.75,11.491425851743148,1.36,9.133333333333333,6.458015267175573,21.97688942658017,0.9809264305177112,2.4753430988998013
+mode,trips,median_pre_tip_total,mean_pre_tip_total,median_total_including_tips,mean_total_including_tips,median_distance_mi,median_duration_min,median_cost_per_mile,mean_cost_per_mile,median_cost_per_minute,mean_cost_per_minute
+taxi,25213,9.3,10.326697338674492,10.75,11.491425851743148,1.36,9.133333333333333,6.720430107526881,22.519255901559912,1.0204081632653061,2.5414194975078774
 tnp,75634,15.34,16.827899754078857,16.32,17.99274625168575,1.8,10.233333333333333,8.564285714285715,10.37902581953934,1.526629445321034,1.7575179854032597

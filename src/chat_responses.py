@@ -132,7 +132,10 @@ def project_chat_response(question: str) -> str:
         ("price", "cost", "estimate", "fare", "taxi", "tnp", "rideshare", "ride share", "trip"),
     ):
         return (
-            "Cost estimates use historical fare plus mandatory charges, excluding tips. "
+            "Cost estimates use the historical trip total before tips, calculated as "
+            "Trip Total minus reported tips. Tips are excluded because they are "
+            "discretionary and vary by rider, making pre-tip costs more consistent "
+            "to compare. "
             "Fill in the trip form for a taxi/TNP comparison; estimates are not live quotes."
         )
     if _mentions(

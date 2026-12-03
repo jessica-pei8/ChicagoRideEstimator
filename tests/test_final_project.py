@@ -48,6 +48,29 @@ def trip_row(mode: str, trip_id: str, **overrides: str) -> dict[str, str]:
 
 
 class CleaningTests(unittest.TestCase):
+    def test_cost_target_uses_trip_total_before_tip_for_both_modes(self) -> None:
+        rows = [
+            trip_row(
+                "taxi",
+                "taxi-pre-tip",
+                Fare="$8.50",
+                Tips="$2.40",
+                Extras="$0.00",
+                **{"Trip Total": "$11.40", "Tolls": "$0.00"},
+            ),
+            trip_row(
+                "tnp",
+                "tnp-pre-tip",
+                Fare="$14.00",
+                Tip="$2.00",
+                **{"Additional Charges": "$3.00", "Trip Total": "$19.00"},
+            ),
+        ]
+        clean, _ = standardize_and_clean(pd.DataFrame(rows))
+        targets = clean.set_index("mode")["target_cost"]
+        self.assertEqual(float(targets["taxi"]), 9.0)
+        self.assertEqual(float(targets["tnp"]), 17.0)
+
     def test_cleaning_rejects_bad_trips_and_keeps_shared_flag(self) -> None:
         rows = [
             trip_row("taxi", "ok"),

@@ -7,6 +7,91 @@ Streamlit website for comparing estimated taxi and rideshare costs.
 The project reads local CSV files; it does not download the large source datasets
 automatically. Raw data and address-derived caches are excluded from GitHub.
 
+## Project overview
+
+**Analyzing Taxi and Rideshare Costs in Chicago**
+
+This projects aim to show a measurable comparison of Chicago taxi and rideshare/Transportation Network
+Provider (TNP) trips. I examine how historical trip costs relate to distance,
+duration, pickup time, weekday, and pickup/drop-off areas, then use those
+patterns to estimate taxi and TNP costs for a hypothetical trip. The Streamlit
+website lets users enter addresses, view supported locations on a map, compare
+the historical cost estimates, and ask the project-scoped chatbot about the
+results and limitations. These are historical estimates, not live fares.
+
+The cleaned 0.5% sample currently has median pre-tip trip totals of
+**$9.30 for taxi** and **$15.34 for TNP**. The local taxi records cover
+2025-01 through 2026-11, while the local TNP records cover 2026-01 through
+2026-10. Because those periods do not fully overlap, the figures should not be
+read as a same-period comparison, and the sample medians are not population
+totals.
+
+### Research challenge
+
+Travelers can choose between taxis and rideshare/TNP services, but expected
+costs vary with trip length, duration, time, and location. The project
+investigates whether recent historical trip records can describe these cost
+patterns and support a useful estimate for a future trip. Public-transit
+itinerary and fare comparison is outside the working prototype because it does
+not yet have a verified transit router, GTFS feeds, and current fare source.
+
+### Research questions
+
+1. How do taxi and TNP trip volumes and observed costs compare over the period
+   where both local datasets are available?
+2. How do trip distance, duration, pickup hour, weekday, and pickup/drop-off
+   community areas relate to the recorded pre-tip trip total?
+3. Which model best predicts historical taxi and TNP costs on later, held-out
+   trips, and how accurate are those predictions?
+
+### Dataset importance and scope
+
+The City of Chicago trip records provide real-world trip distances, durations,
+timestamps, community-area IDs, and fare-related fields. This makes it possible
+to compare usage and costs across taxi and TNP trips and train models against
+observed outcomes rather than invented sample prices.
+
+The source exports are multi-gigabyte files containing millions of records.
+For a manageable recent-period analysis, the pipeline includes trips starting
+on or after **January 1, 2025**, reads the CSVs in chunks, and takes a
+reproducible **0.5% sample** (seed `42`) for analysis and modeling. The raw
+files still need to be scanned to calculate coverage. In the current local
+copies, taxi has 5.43 million rows from 2025-01 through 2026-11; TNP has 15.38
+million rows from 2026-01 through 2026-10. There are no 2025 TNP trips in those
+local files, so the taxi/TNP comparison is limited to their overlapping
+2026 coverage. Exact coverage is recalculated from the files when the pipeline
+runs.
+
+### Dataset links
+
+- [Transportation Network Providers Trips — 2025 to present](https://data.cityofchicago.org/Transportation/Transportation-Network-Providers-Trips-2025-/6dvr-xwnh/about_data)
+- [Taxi Trips — dataset page](https://data.cityofchicago.org/Transportation/Taxi-Trips-2024-/ajtu-isnz/about_data)
+
+The analysis filters trip start timestamps to 2025 onward even though the taxi
+dataset page includes earlier years. The large TNP export used for this project
+is split across two CSV files; both parts are required and are read together.
+
+### Overview of methodology
+
+1. **Prepare the data:** read the large CSVs in chunks, select the fields used
+   by the project, take the fixed-seed sample, standardize fare and time
+   fields, and remove invalid or out-of-scope records. Shared and pooled TNP
+   trips remain available for descriptive summaries but are excluded from
+   model training.
+2. **Explore patterns:** compare trip counts, median costs, cost per mile and
+   minute, and patterns by month, pickup hour, weekday, community area, and
+   route. Visualizations are generated from the cleaned sample.
+3. **Train and evaluate:** model the recorded trip total before tips, calculated
+   as `Trip Total` minus the reported `Tips`/`Tip` value.
+   Compare a linear distance/duration baseline with a gradient-boosting
+   candidate using chronological training, validation, and test periods; pick
+   the model with lower validation mean absolute error.
+4. **Estimate a trip:** the website geocodes submitted addresses and
+   approximates their community areas using the nearest observed centroid.
+   Public OSRM supplies estimated road distance and duration. The app passes
+   these values and the requested trip time to the taxi and TNP estimators.
+   Location matching is approximate, and OSRM duration is not live traffic.
+
 ## Project layout
 
 ```text
@@ -62,8 +147,10 @@ data/TNP_Trips.csv
 data/TNP_Trips_pt2.csv
 ```
 
-`TNP_Trips_pt2.csv` is the continuation of the TNP data. Keep the CSV headers
-intact. The pipeline checks for the columns it uses; see
+The TNP dataset is very large, so it is provided in two CSV files.
+`TNP_Trips_pt2.csv` contains the continuation of `TNP_Trips.csv`; both
+files are required, and the pipeline reads them together as the TNP trip data.
+Keep the CSV headers intact. The pipeline checks for the columns it uses; see
 [`docs/data_notes.md`](./docs/data_notes.md) for the required fields and
 limitations. Portal datasets and exports can change, so confirm that the files
 you download have the expected schema and coverage.
@@ -130,9 +217,12 @@ rerun the analysis pipeline to regenerate them.
 - `reports/`: generated data-quality summaries, analysis tables, figures, and
   `final_report.md`.
 
-The modeled target is fare plus mandatory charges; discretionary tips are
-excluded. These are historical estimates, not live quotes or surge-price
-predictions.
+The modeled target is the recorded trip total before tips, calculated as
+`Trip Total` minus the reported tip column (`Tips` for taxi and `Tip` for TNP).
+Tips are excluded because they are discretionary and vary by rider; using the
+pre-tip total makes trip costs more consistent to compare. The target still
+includes recorded charges other than tips. These are historical estimates, not
+live quotes or surge-price predictions.
 
 ## Pickup zones and how estimates work
 
@@ -141,7 +231,7 @@ records. It is not a ZIP code, transit station, or custom radius. In
 `reports/busiest_routes.csv`, for example, pickup zone `8` and drop-off zone
 `32` identify the origin and destination community areas for that row.
 `sample_size` is the number of matching cleaned trips in the project sample;
-`median_cost` is their historical median fare plus mandatory charges.
+`median_cost` is their historical median recorded trip total before tips.
 
 For a website estimate:
 
@@ -154,7 +244,7 @@ For a website estimate:
    estimated road miles and driving duration. This duration is not live traffic.
 3. The app supplies the route distance, duration, trip date/time, and assigned
    community-area IDs to separate taxi and TNP historical cost estimators. The
-   target is fare plus mandatory charges; tips are excluded.
+   target is the recorded `Trip Total` minus reported tips.
 
 The pipeline compares a linear distance/duration baseline with a gradient
 boosting model and selects by chronological validation mean absolute error
