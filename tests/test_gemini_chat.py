@@ -41,6 +41,7 @@ class GeminiChatTests(unittest.TestCase):
         body = json.loads(request.data.decode("utf-8"))
         self.assertEqual(body["model"], DEFAULT_GEMINI_MODEL)
         self.assertFalse(body["store"])
+        self.assertEqual(body["generation_config"]["max_output_tokens"], 2048)
         self.assertIn("Project data and methods.", body["input"])
         self.assertIn("What data did you use?", body["input"])
         self.assertEqual(request.get_header("X-goog-api-key"), "test-key")
