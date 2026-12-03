@@ -11,8 +11,8 @@ automatically. Raw data and address-derived caches are excluded from GitHub.
 
 ```text
 app/
-  chatbot.py                    Command-line estimator
-  web.py                        Streamlit address and cost-comparison website
+  web.py                        Streamlit app tabs and visualization gallery
+  estimator.py                  Address-based cost-estimator interface
 data/
   .gitkeep                      Local source data goes here; CSVs are not committed
 docs/
@@ -106,18 +106,19 @@ python -m streamlit run app\web.py
 
 Open the local URL printed by Streamlit, usually
 [`http://localhost:8501`](http://localhost:8501). Enter pickup and drop-off
-addresses and submit the comparison. The app requires separate consent before
-sending addresses to Nominatim and before sending the resulting coordinates to
-public OSRM for an estimated road distance and duration. Route duration is not
-live traffic. Press `Ctrl+C` in the terminal to stop the server.
+addresses and submit the comparison. On submission, uncached addresses are sent
+to Nominatim for geocoding, and the resulting coordinates are sent to public
+OSRM for an estimated road distance and duration. The app does not show consent
+checkboxes; do not enter addresses unless you are comfortable with this data
+sharing. Route duration is not live traffic. Press `Ctrl+C` in the terminal to
+stop the server.
 
-### Optional: command-line estimator
+The chatbot uses fixed, project-specific responses and declines unrelated
+questions; it is not a general-purpose assistant.
 
-The CLI accepts community-area IDs and road distance/duration directly:
-
-```powershell
-python app\chatbot.py --distance-mi 4.2 --duration-min 18 --start-time "2026-12-01 08:30" --pickup-zone 8 --dropoff-zone 32
-```
+The website has a **Trip estimator** tab and a **Visualizations** tab. The
+visualization gallery displays available PNG charts from `reports/figures`;
+rerun the analysis pipeline to regenerate them.
 
 ## Outputs
 
@@ -133,6 +134,37 @@ The modeled target is fare plus mandatory charges; discretionary tips are
 excluded. These are historical estimates, not live quotes or surge-price
 predictions.
 
+## Pickup zones and how estimates work
+
+In this project, a “zone” is a numbered Chicago community area from the trip
+records. It is not a ZIP code, transit station, or custom radius. In
+`reports/busiest_routes.csv`, for example, pickup zone `8` and drop-off zone
+`32` identify the origin and destination community areas for that row.
+`sample_size` is the number of matching cleaned trips in the project sample;
+`median_cost` is their historical median fare plus mandatory charges.
+
+For a website estimate:
+
+1. When the user submits a trip, the app sends uncached addresses to Nominatim
+   for geocoding. It checks its supported map rectangle and assigns each
+   location to the nearest observed community-area centroid, rejecting matches
+   over 2 km away. This is approximate because the local data contains only 11
+   area IDs and 93 observed coordinate pairs.
+2. The app sends the resulting coordinates to public OSRM, which supplies
+   estimated road miles and driving duration. This duration is not live traffic.
+3. The app supplies the route distance, duration, trip date/time, and assigned
+   community-area IDs to separate taxi and TNP historical cost estimators. The
+   target is fare plus mandatory charges; tips are excluded.
+
+The pipeline compares a linear distance/duration baseline with a gradient
+boosting model and selects by chronological validation mean absolute error
+(MAE). In the current saved models, taxi uses gradient boosting, while TNP uses
+the linear baseline. Therefore, the current taxi estimate uses distance,
+duration, hour, weekday, month, pickup area, and drop-off area; the TNP baseline
+uses only distance and duration. The displayed low/high range adds the
+10th/90th percentile validation residuals to the point estimate. It is an
+empirical range, not a guarantee or a live quote.
+
 ## Location, routing, and transit limitations
 
 - The local trip data represents only 11 community-area IDs and 93 observed
@@ -141,7 +173,8 @@ predictions.
 - Address matching chooses the nearest observed point and rejects a match more
   than 2 km away. It is approximate and can be wrong near area borders.
 - Nominatim and OSRM are public services, not guaranteed free-tier APIs. Follow
-  their current usage policies; requests require explicit user consent in the
-  app. OSRM route duration does not account for live traffic.
+  their current usage policies. Submitting a trip sends uncached addresses to
+  Nominatim and coordinates to OSRM; the app does not prompt for consent. OSRM
+  route duration does not account for live traffic.
 - No verified transit router, GTFS network, or current fare source is configured.
   Transit itinerary and fare estimates are therefore unavailable.

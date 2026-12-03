@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from chat_responses import project_chat_response  # noqa: E402
 from final_project import estimate_cost, standardize_and_clean  # noqa: E402
 from geo import (  # noqa: E402
     assign_to_nearest_centroid,
@@ -18,8 +19,6 @@ from geo import (  # noqa: E402
     get_road_route,
     validate_coordinate_in_bounds,
 )
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.chatbot import compare_trip  # noqa: E402
 
 
 def trip_row(mode: str, trip_id: str, **overrides: str) -> dict[str, str]:
@@ -92,8 +91,32 @@ class EstimateTests(unittest.TestCase):
         self.assertEqual(result, {"estimate": 20.0, "low": 16.0, "high": 25.0})
         with self.assertRaises(ValueError):
             estimate_cost(model, "car", 4, 20, "2025-03-01", "8", "32")
-        options = compare_trip(model | {"tnp": model["taxi"]}, 4, 20, "2025-03-01", "8", "32")
-        self.assertIn("Unavailable", options["transit"])
+
+
+class ChatResponseTests(unittest.TestCase):
+    def test_chatbot_refuses_unrelated_questions(self) -> None:
+        for question in (
+            "What's the weather forecast?",
+            "What is the cost of groceries?",
+            "How do I train a dog?",
+        ):
+            with self.subTest(question=question):
+                response = project_chat_response(question)
+                self.assertIn(
+                    "only answer questions about this Chicago trip-estimate project",
+                    response,
+                )
+                self.assertIn("can't help with unrelated topics", response)
+
+    def test_chatbot_answers_project_topics(self) -> None:
+        response = project_chat_response("How are pickup zones assigned?")
+        self.assertIn("nearest observed trip centroid", response)
+
+    def test_chatbot_explains_time_of_day_and_cost_relationship(self) -> None:
+        response = project_chat_response("Is time of day related to trip cost?")
+        self.assertIn("cost-per-mile differences by pickup hour and weekday", response)
+        self.assertIn("not proof that time caused", response)
+        self.assertIn("selected TNP model uses only road distance and duration", response)
 
 
 class GeoTests(unittest.TestCase):

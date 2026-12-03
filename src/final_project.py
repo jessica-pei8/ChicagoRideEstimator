@@ -659,26 +659,6 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     fig.savefig(FIGURE_DIR / "monthly_and_distance.png", dpi=160)
     plt.close(fig)
 
-    monthly_share = monthly.pivot(
-        index="month_start", columns="mode", values="mode_share"
-    )
-    overlap_sample_size = int(
-        monthly.loc[monthly["month_start"] >= shared_coverage_start, "sample_trips"].sum()
-    )
-    fig, ax = plt.subplots(figsize=(9, 4.8))
-    for mode in monthly_share.columns:
-        ax.plot(monthly_share.index, monthly_share[mode], marker="o", label=mode)
-    ax.set(
-        title=f"Mode share in overlapping source period (n={overlap_sample_size:,})",
-        xlabel="Trip start month",
-        ylabel="Share of sampled trips",
-        ylim=(0, 1),
-    )
-    ax.legend(title="Mode")
-    fig.tight_layout()
-    fig.savefig(FIGURE_DIR / "monthly_mode_share.png", dpi=160)
-    plt.close(fig)
-
     hour_summary = trips.groupby(["hour", "mode"], observed=True).agg(
         median_cost=("target_cost", "median"),
         median_cost_per_mile=("cost_per_mile", "median"),
@@ -1028,7 +1008,7 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
         "- 2026 is incomplete; the time series describes the observed period, not year-over-year change.",
         "- The target is fare plus listed mandatory charges; tips are excluded. Observed total including tips is secondary.",
         "- Source data has community-area IDs but no official boundaries; the website's address matching uses a nearest-observed-centroid approximation.",
-        "- The website estimates road distance and duration through public OSRM after consent; route duration is not live traffic.",
+        "- The website estimates road distance and duration through public OSRM when a trip is submitted; route duration is not live traffic.",
         "- Historical estimates are not live fare quotes; surge/pricing changes may not be represented.",
         "- No verified OTP instance, GTFS bundle, or current fare source is configured, so transit results are not fabricated.",
     ]
