@@ -1,5 +1,6 @@
 # Chicago Taxi vs. TNP Trip Analysis
 ![](website.png)
+
 A reproducible project that cleans and analyzes Chicago taxi and Transportation
 Network Provider (TNP) trip data, trains historical cost models, and provides a
 Streamlit website for comparing estimated taxi and rideshare costs.
@@ -63,7 +64,6 @@ runs.
 
 - [Transportation Network Providers Trips](https://data.cityofchicago.org/Transportation/Transportation-Network-Providers-Trips-2025-/6dvr-xwnh/about_data)
 - [Taxi Trips](https://data.cityofchicago.org/Transportation/Taxi-Trips-2024-/ajtu-isnz/about_data)
-- [How Chicago Protects Privacy in TNP and Taxi Open Data](https://data.cityofchicago.org/stories/s/82d7-i4i2)
 
 The analysis filters trip start timestamps to 2025 onward even though the taxi
 dataset page includes earlier years. The large TNP export used for this project
