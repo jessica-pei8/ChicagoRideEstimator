@@ -8,16 +8,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+from shapely import to_wkt
+from shapely.geometry import box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from chat_responses import project_chat_response  # noqa: E402
+from chat_responses import parse_trip_request, project_chat_response  # noqa: E402
 from final_project import estimate_cost, standardize_and_clean  # noqa: E402
 from geo import (  # noqa: E402
-    assign_to_nearest_centroid,
-    coordinate_bounds,
+    assign_to_community_area,
     geocode_address,
     get_road_route,
-    validate_coordinate_in_bounds,
+    load_community_areas,
 )
 
 
@@ -42,12 +43,51 @@ def trip_row(mode: str, trip_id: str, **overrides: str) -> dict[str, str]:
         "Trips Pooled": "1",
         "Percent Time Chicago": "100%",
         "Percent Distance Chicago": "100%",
+        "Pickup Centroid Latitude": "41.87",
+        "Pickup Centroid Longitude": "-87.65",
+        "Dropoff Centroid Latitude": "41.88",
+        "Dropoff Centroid Longitude": "-87.64",
     }
     row.update(overrides)
     return row
 
 
 class CleaningTests(unittest.TestCase):
+    def test_cleaning_keeps_citywide_areas_without_coordinate_columns(self) -> None:
+        row = trip_row(
+            "taxi",
+            "citywide",
+            **{
+                "Pickup Community Area": "1.0",
+                "Dropoff Community Area": "77",
+                "Pickup Centroid Latitude": "41.0",
+                "Pickup Centroid Longitude": "-87.0",
+            },
+        )
+        for column in (
+            "Pickup Centroid Latitude",
+            "Pickup Centroid Longitude",
+            "Dropoff Centroid Latitude",
+            "Dropoff Centroid Longitude",
+        ):
+            row.pop(column)
+        clean, _ = standardize_and_clean(pd.DataFrame([row]))
+        self.assertEqual(len(clean), 1)
+        self.assertEqual(clean.iloc[0]["pickup_zone"], "1")
+        self.assertEqual(clean.iloc[0]["dropoff_zone"], "77")
+
+    def test_cleaning_rejects_invalid_community_area_ids(self) -> None:
+        rows = [
+            trip_row("taxi", "valid"),
+            trip_row("taxi", "zero", **{"Pickup Community Area": "0"}),
+            trip_row("taxi", "out-of-range", **{"Dropoff Community Area": "78"}),
+            trip_row("taxi", "fractional", **{"Pickup Community Area": "1.5"}),
+        ]
+        clean, quality = standardize_and_clean(pd.DataFrame(rows))
+        self.assertEqual(len(clean), 1)
+        taxi_quality = quality.set_index("mode").loc["taxi"]
+        self.assertEqual(taxi_quality["invalid_community_area_removed"], 3)
+
     def test_cost_target_uses_trip_total_before_tip_for_both_modes(self) -> None:
         rows = [
             trip_row(
@@ -90,7 +130,8 @@ class CleaningTests(unittest.TestCase):
         taxi_quality = quality.set_index("mode").loc["taxi"]
         self.assertEqual(taxi_quality["rows_out"], 1)
         self.assertEqual(taxi_quality["invalid_distance_duration_fare_removed"], 5)
-        self.assertEqual(taxi_quality["missing_or_unparseable_removed"], 1)
+        self.assertEqual(taxi_quality["missing_or_unparseable_removed"], 0)
+        self.assertEqual(taxi_quality["invalid_community_area_removed"], 1)
         tnp_shared = clean.loc[clean["mode"].eq("tnp")].iloc[0]
         self.assertTrue(bool(tnp_shared["is_shared"]))
         self.assertEqual(float(tnp_shared["target_cost"]), 16.0)
@@ -115,8 +156,49 @@ class EstimateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             estimate_cost(model, "car", 4, 20, "2025-03-01", "8", "32")
 
+    def test_estimate_rejects_areas_absent_from_training(self) -> None:
+        class Predictor:
+            def predict(self, frame: pd.DataFrame) -> list[float]:
+                return [20.0]
+
+        model = {
+            "taxi": {
+                "model": Predictor(),
+                "residual_quantiles": (-4.0, 5.0),
+                "supported_pickup_zones": ["8"],
+                "supported_dropoff_zones": ["32"],
+            }
+        }
+        with self.assertRaisesRegex(ValueError, "no taxi pickup trips"):
+            estimate_cost(model, "taxi", 4, 20, "2025-03-01", "77", "32")
+
 
 class ChatResponseTests(unittest.TestCase):
+    def test_chat_trip_request_parses_addresses_and_optional_datetime(self) -> None:
+        request = parse_trip_request(
+            "Compare a trip from 233 S Wacker Dr, Chicago to "
+            "100 W Randolph St, Chicago on 2026-12-02 18:30"
+        )
+        self.assertIsNotNone(request)
+        pickup, dropoff, trip_start = request
+        self.assertEqual(pickup, "233 S Wacker Dr, Chicago")
+        self.assertEqual(dropoff, "100 W Randolph St, Chicago")
+        self.assertEqual(trip_start.isoformat(), "2026-12-02T18:30:00")
+
+    def test_chat_trip_request_defaults_datetime_and_ignores_questions(self) -> None:
+        request = parse_trip_request(
+            "Estimate taxi from 233 S Wacker Dr to 100 W Randolph St"
+        )
+        self.assertIsNotNone(request)
+        self.assertIsNone(request[2])
+        self.assertIsNone(parse_trip_request("How are pickup zones assigned?"))
+
+    def test_chat_trip_request_rejects_invalid_datetime(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_trip_request(
+                "Compare from 233 S Wacker Dr to 100 W Randolph St on 2026-99-99"
+            )
+
     def test_chatbot_refuses_unrelated_questions(self) -> None:
         for question in (
             "What's the weather forecast?",
@@ -133,7 +215,7 @@ class ChatResponseTests(unittest.TestCase):
 
     def test_chatbot_answers_project_topics(self) -> None:
         response = project_chat_response("How are pickup zones assigned?")
-        self.assertIn("nearest observed trip centroid", response)
+        self.assertIn("official community-area polygons", response)
 
     def test_chatbot_explains_time_of_day_and_cost_relationship(self) -> None:
         response = project_chat_response("Is time of day related to trip cost?")
@@ -143,26 +225,40 @@ class ChatResponseTests(unittest.TestCase):
 
 
 class GeoTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.centroids = pd.DataFrame(
+    def test_official_boundaries_assign_area_and_reject_outside_points(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            boundary_path = Path(folder) / "Boundaries.csv"
+            pd.DataFrame(
+                [
+                    {
+                        "AREA_NUMBE": str(area),
+                        "COMMUNITY": f"AREA {area}",
+                        "the_geom": to_wkt(
+                            box(-88 + area * 0.01, 41.5, -87.995 + area * 0.01, 41.505)
+                        ),
+                    }
+                    for area in range(1, 78)
+                ]
+            ).to_csv(boundary_path, index=False)
+            community_areas = load_community_areas(boundary_path)
+            self.assertEqual(len(community_areas), 77)
+            assignment = assign_to_community_area(
+                41.502, -87.99, community_areas
+            )
+            self.assertEqual(assignment["community_area"], "1")
+            self.assertEqual(assignment["community_name"], "AREA 1")
+            with self.assertRaisesRegex(ValueError, "outside the Chicago"):
+                assign_to_community_area(41.0, -87.0, community_areas)
+
+    def test_shared_polygon_border_is_rejected_as_ambiguous(self) -> None:
+        community_areas = pd.DataFrame(
             [
-                {"community_area": "8", "latitude": 41.892042, "longitude": -87.631864},
-                {"community_area": "32", "latitude": 41.880994, "longitude": -87.632746},
+                {"community_area": "1", "community_name": "A", "geometry": box(0, 0, 1, 1)},
+                {"community_area": "2", "community_name": "B", "geometry": box(1, 0, 2, 1)},
             ]
         )
-
-    def test_address_coordinates_select_nearest_observed_area_and_reject_far_points(self) -> None:
-        assignment = assign_to_nearest_centroid(41.892, -87.632, self.centroids)
-        self.assertEqual(assignment["community_area"], "8")
-        self.assertLess(assignment["distance_km"], 0.1)
-        with self.assertRaisesRegex(ValueError, "prevents an unreliable assignment"):
-            assign_to_nearest_centroid(41.7, -87.8, self.centroids)
-
-    def test_coordinate_extent_is_derived_and_rejects_points_outside_bounds(self) -> None:
-        bounds = coordinate_bounds(self.centroids)
-        validate_coordinate_in_bounds(41.892, -87.632, bounds)
-        with self.assertRaisesRegex(ValueError, "outside the supported coordinate limits"):
-            validate_coordinate_in_bounds(41.7, -87.8, bounds)
+        with self.assertRaisesRegex(ValueError, "ambiguous community-area boundary"):
+            assign_to_community_area(0.5, 1.0, community_areas)
 
     def test_cached_geocode_is_offline_and_does_not_store_raw_address(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

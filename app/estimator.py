@@ -1,33 +1,33 @@
-"""Streamlit address-to-centroid taxi/TNP cost comparison chatbot."""
+"""Streamlit address-to-community-area taxi/TNP cost comparison chatbot."""
 
 from __future__ import annotations
 
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import joblib
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
+from shapely.geometry import mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
-from chat_responses import project_chat_response
+from chat_responses import parse_trip_request, project_chat_response
 from final_project import estimate_cost
 from geo import (
-    MAX_CENTROID_DISTANCE_KM,
-    assign_to_nearest_centroid,
-    coordinate_bounds,
+    assign_to_community_area,
     geocode_address,
     get_road_route,
+    load_community_areas,
     nominatim_user_agent,
-    validate_coordinate_in_bounds,
 )
 
 MODEL_PATH = PROJECT_ROOT / "models" / "cost_models.joblib"
-CENTROID_PATH = PROJECT_ROOT / "data" / "processed" / "community_area_centroids.csv"
+BOUNDARY_PATH = PROJECT_ROOT / "data" / "Boundaries.csv"
 CACHE_PATH = PROJECT_ROOT / "data" / "processed" / "geocode_cache.json"
 
 st.title("Chicago Trip Cost Chat")
@@ -35,9 +35,9 @@ st.write(
     "Enter pickup and drop-off addresses to estimate historical taxi and rideshare costs."
 )
 st.info(
-    "Address matching uses the nearest centroid observed in the local trip data, "
-    f"within {MAX_CENTROID_DISTANCE_KM:g} km. This is approximate, not a boundary lookup. "
-    "Pickup and drop-off coordinates outside the map rectangle are rejected. "
+    "Address matching uses the official Chicago community-area boundaries. "
+    "Estimates are available only for pickup and drop-off areas represented in the "
+    "model's training data. "
     "Submitting a comparison may send uncached addresses to Nominatim and sends the "
     "resulting coordinates to public OSRM for road distance and duration. Route duration "
     "is not live traffic."
@@ -45,51 +45,141 @@ st.info(
 
 @st.cache_resource
 def load_resources() -> tuple[dict, pd.DataFrame]:
-    return joblib.load(MODEL_PATH), pd.read_csv(CENTROID_PATH)
+    return joblib.load(MODEL_PATH), load_community_areas(BOUNDARY_PATH)
 
 
-models, centroids = load_resources()
-bounds = coordinate_bounds(centroids)
-st.caption(
-    f"Centroid lookup: {centroids['community_area'].nunique()} area IDs and "
-    f"{len(centroids)} observed coordinate pairs. Estimates are historical, not live quotes."
-)
-st.subheader("Supported location area")
-st.caption(
-    f"Latitude: {bounds['latitude_min']:.6f} to {bounds['latitude_max']:.6f}; "
-    f"longitude: {bounds['longitude_min']:.6f} to {bounds['longitude_max']:.6f}. "
-    "This rectangle is derived from observed trip centroids, not an official Chicago boundary."
-)
-centroid_layer = pdk.Layer(
-    "ScatterplotLayer",
-    data=centroids,
-    get_position="[longitude, latitude]",
-    get_radius=45,
-    get_fill_color=[30, 110, 210, 170],
-    pickable=True,
-)
-bounds_layer = pdk.Layer(
-    "PolygonLayer",
-    data=[
+models, community_areas = load_resources()
+
+
+def compare_trip_addresses(
+    pickup_address: str,
+    dropoff_address: str,
+    trip_start: datetime | None = None,
+) -> dict[str, Any]:
+    """Geocode, route, and estimate one address pair using the shared app flow."""
+    user_agent = nominatim_user_agent()
+    if not user_agent:
+        raise ValueError(
+            "Set the `NOMINATIM_USER_AGENT` environment variable to an identifying "
+            "project/contact string before geocoding."
+        )
+    pickup_point = geocode_address(
+        pickup_address,
+        user_agent=user_agent,
+        cache_path=CACHE_PATH,
+        allow_network=True,
+    )
+    dropoff_point = geocode_address(
+        dropoff_address,
+        user_agent=user_agent,
+        cache_path=CACHE_PATH,
+        allow_network=True,
+    )
+    pickup = assign_to_community_area(
+        pickup_point["latitude"], pickup_point["longitude"], community_areas
+    )
+    dropoff = assign_to_community_area(
+        dropoff_point["latitude"], dropoff_point["longitude"], community_areas
+    )
+    route = get_road_route(
+        pickup_point["latitude"],
+        pickup_point["longitude"],
+        dropoff_point["latitude"],
+        dropoff_point["longitude"],
+        user_agent=user_agent,
+    )
+    requested_start = trip_start or datetime.now()
+    taxi = estimate_cost(
+        models,
+        "taxi",
+        route["distance_mi"],
+        route["duration_min"],
+        requested_start,
+        pickup["community_area"],
+        dropoff["community_area"],
+    )
+    tnp = estimate_cost(
+        models,
+        "tnp",
+        route["distance_mi"],
+        route["duration_min"],
+        requested_start,
+        pickup["community_area"],
+        dropoff["community_area"],
+    )
+    return {
+        "pickup": {**pickup, **pickup_point},
+        "dropoff": {**dropoff, **dropoff_point},
+        "taxi": taxi,
+        "tnp": tnp,
+        "trip_start": requested_start,
+        "distance_mi": route["distance_mi"],
+        "duration_min": route["duration_min"],
+    }
+
+
+def comparison_response(result: dict[str, Any]) -> str:
+    """Format the result for either the form submission or chat."""
+    taxi = result["taxi"]
+    tnp = result["tnp"]
+    cheapest_mode = "Taxi" if taxi["estimate"] <= tnp["estimate"] else "TNP"
+    return (
+        f"For {result['trip_start']:%Y-%m-%d %H:%M}, taxi is about "
+        f"${taxi['estimate']:.2f} (${taxi['low']:.2f}-${taxi['high']:.2f}); "
+        f"TNP is about ${tnp['estimate']:.2f} "
+        f"(${tnp['low']:.2f}-${tnp['high']:.2f}). {cheapest_mode} is the "
+        f"cheaper available option. The OSRM route is {result['distance_mi']:.1f} "
+        f"road miles and {result['duration_min']:.0f} minutes (not live traffic). "
+        f"Pickup is in area {result['pickup']['community_area']} "
+        f"({result['pickup']['community_name']}); drop-off is in area "
+        f"{result['dropoff']['community_area']} "
+        f"({result['dropoff']['community_name']}). Transit is unavailable because "
+        "no verified router and fare source are configured. These are historical "
+        "estimates, not live prices."
+    )
+
+
+area_features = {
+    "type": "FeatureCollection",
+    "features": [
         {
-            "polygon": [
-                [bounds["longitude_min"], bounds["latitude_min"]],
-                [bounds["longitude_max"], bounds["latitude_min"]],
-                [bounds["longitude_max"], bounds["latitude_max"]],
-                [bounds["longitude_min"], bounds["latitude_max"]],
-                [bounds["longitude_min"], bounds["latitude_min"]],
-            ]
+            "type": "Feature",
+            "properties": {
+                "community_area": row.community_area,
+                "community_name": row.community_name,
+            },
+            "geometry": mapping(row.geometry),
         }
+        for row in community_areas.itertuples(index=False)
     ],
-    get_polygon="polygon",
-    get_fill_color=[210, 55, 55, 25],
-    get_line_color=[190, 35, 35, 220],
-    line_width_min_pixels=3,
-    stroked=True,
-    filled=True,
-    pickable=False,
+}
+area_bounds = [geometry.bounds for geometry in community_areas["geometry"]]
+longitude_min = min(bounds[0] for bounds in area_bounds)
+latitude_min = min(bounds[1] for bounds in area_bounds)
+longitude_max = max(bounds[2] for bounds in area_bounds)
+latitude_max = max(bounds[3] for bounds in area_bounds)
+st.caption(
+    f"Official boundaries: {len(community_areas)} community areas. "
+    "Training support: "
+    + "; ".join(
+        f"{mode}: {len(models[mode]['supported_pickup_zones'])} pickup / "
+        f"{len(models[mode]['supported_dropoff_zones'])} drop-off areas"
+        for mode in ("taxi", "tnp")
+    )
+    + ". Estimates require training support for both endpoint areas."
 )
-map_layers = [bounds_layer, centroid_layer]
+map_layers = [
+    pdk.Layer(
+        "GeoJsonLayer",
+        data=area_features,
+        get_fill_color=[40, 100, 170, 35],
+        get_line_color=[30, 70, 120, 210],
+        line_width_min_pixels=1,
+        stroked=True,
+        filled=True,
+        pickable=True,
+    )
+]
 if "last_match" in st.session_state:
     pickup_icon = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="56" '
@@ -144,11 +234,11 @@ st.pydeck_chart(
     pdk.Deck(
         layers=map_layers,
         initial_view_state=pdk.ViewState(
-            latitude=(bounds["latitude_min"] + bounds["latitude_max"]) / 2,
-            longitude=(bounds["longitude_min"] + bounds["longitude_max"]) / 2,
-            zoom=10,
+            latitude=(latitude_min + latitude_max) / 2,
+            longitude=(longitude_min + longitude_max) / 2,
+            zoom=8.5,
         ),
-        tooltip={"text": "{label}"},
+        tooltip={"text": "Area {community_area}: {community_name}"},
     ),
     width="stretch",
 )
@@ -179,101 +269,29 @@ if submitted:
     if not pickup_address.strip() or not dropoff_address.strip():
         st.error("Enter both a pickup and a drop-off address.")
     else:
-        user_agent = nominatim_user_agent()
-        if not user_agent:
-            st.error(
-                "Set the `NOMINATIM_USER_AGENT` environment variable to an identifying "
-                "project/contact string before geocoding."
+        try:
+            result = compare_trip_addresses(
+                pickup_address.strip(),
+                dropoff_address.strip(),
+                datetime.combine(trip_date, trip_time),
             )
+        except (OSError, PermissionError, ValueError) as exc:
+            st.error(f"Could not compare this trip: {exc}")
         else:
-            try:
-                pickup_point = geocode_address(
-                    pickup_address,
-                    user_agent=user_agent,
-                    cache_path=CACHE_PATH,
-                    allow_network=True,
-                )
-                dropoff_point = geocode_address(
-                    dropoff_address,
-                    user_agent=user_agent,
-                    cache_path=CACHE_PATH,
-                    allow_network=True,
-                )
-                validate_coordinate_in_bounds(
-                    pickup_point["latitude"], pickup_point["longitude"], bounds
-                )
-                validate_coordinate_in_bounds(
-                    dropoff_point["latitude"], dropoff_point["longitude"], bounds
-                )
-                pickup = assign_to_nearest_centroid(
-                    pickup_point["latitude"], pickup_point["longitude"], centroids
-                )
-                dropoff = assign_to_nearest_centroid(
-                    dropoff_point["latitude"], dropoff_point["longitude"], centroids
-                )
-                route = get_road_route(
-                    pickup_point["latitude"],
-                    pickup_point["longitude"],
-                    dropoff_point["latitude"],
-                    dropoff_point["longitude"],
-                    user_agent=user_agent,
-                )
-                distance_mi = route["distance_mi"]
-                duration_min = route["duration_min"]
-                trip_start = datetime.combine(trip_date, trip_time)
-                taxi = estimate_cost(
-                    models,
-                    "taxi",
-                    distance_mi,
-                    duration_min,
-                    trip_start,
-                    pickup["community_area"],
-                    dropoff["community_area"],
-                )
-                tnp = estimate_cost(
-                    models,
-                    "tnp",
-                    distance_mi,
-                    duration_min,
-                    trip_start,
-                    pickup["community_area"],
-                    dropoff["community_area"],
-                )
-            except (OSError, PermissionError, ValueError) as exc:
-                st.error(f"Could not compare this trip: {exc}")
-            else:
-                trip_text = (
-                    f"Compare {pickup_address} to {dropoff_address} "
-                    f"on {trip_start:%Y-%m-%d %H:%M}."
-                )
-                cheapest_mode = "Taxi" if taxi["estimate"] <= tnp["estimate"] else "TNP"
-                answer = (
-                    f"Taxi is about ${taxi['estimate']:.2f} "
-                    f"(${taxi['low']:.2f}-${taxi['high']:.2f}); "
-                    f"TNP is about ${tnp['estimate']:.2f} "
-                    f"(${tnp['low']:.2f}-${tnp['high']:.2f}). "
-                    f"{cheapest_mode} is the cheaper available option. Both car options use "
-                    f"the OSRM route estimate ({distance_mi:.1f} road miles, "
-                    f"{duration_min:.0f} minutes; no live traffic) and are tied as the "
-                    "fastest available options. "
-                    "Transit is unavailable because no verified router and fare source are configured. "
-                    "These are historical estimates, not live prices."
-                )
-                st.session_state.messages.extend(
-                    [
-                        {"role": "user", "content": trip_text},
-                        {"role": "assistant", "content": answer},
-                    ]
-                )
-                st.session_state.last_match = {
-                    "pickup": {**pickup, **pickup_point},
-                    "dropoff": {**dropoff, **dropoff_point},
-                    "taxi": taxi,
-                    "tnp": tnp,
-                    "distance_mi": distance_mi,
-                    "duration_min": duration_min,
-                }
-                st.rerun()
+            st.session_state.messages.extend(
+                [
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Compare {pickup_address} to {dropoff_address} "
+                            f"on {result['trip_start']:%Y-%m-%d %H:%M}."
+                        ),
+                    },
+                    {"role": "assistant", "content": comparison_response(result)},
+                ]
+            )
+            st.session_state.last_match = result
+            st.rerun()
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
@@ -288,11 +306,11 @@ if "last_match" in st.session_state:
         )
         st.write(
             f"Pickup assigned to area {match['pickup']['community_area']} "
-            f"({match['pickup']['distance_km']:.2f} km from nearest observed centroid)."
+            f"({match['pickup']['community_name']}) by polygon containment."
         )
         st.write(
             f"Drop-off assigned to area {match['dropoff']['community_area']} "
-            f"({match['dropoff']['distance_km']:.2f} km from nearest observed centroid)."
+            f"({match['dropoff']['community_name']}) by polygon containment."
         )
         st.dataframe(
             pd.DataFrame(
@@ -324,9 +342,36 @@ if "last_match" in st.session_state:
             width="stretch",
         )
 
-question = st.chat_input("Ask about the estimates or their limitations")
+st.caption(
+    "To request an estimate in chat, try: "
+    "`Compare from 233 S Wacker Dr, Chicago to 100 W Randolph St, Chicago "
+    "on 2026-12-02 18:30`."
+)
+question = st.chat_input(
+    "Ask a project question or compare pickup and drop-off addresses"
+)
 if question:
-    response = project_chat_response(question)
+    try:
+        trip_request = parse_trip_request(question)
+    except ValueError as exc:
+        response = (
+            f"Could not read the trip date or time: {exc}. Use YYYY-MM-DD or "
+            "YYYY-MM-DD HH:MM."
+        )
+    else:
+        if trip_request is None:
+            response = project_chat_response(question)
+        else:
+            pickup_address, dropoff_address, trip_start = trip_request
+            try:
+                result = compare_trip_addresses(
+                    pickup_address, dropoff_address, trip_start
+                )
+            except (OSError, PermissionError, ValueError) as exc:
+                response = f"Could not compare this trip: {exc}"
+            else:
+                response = comparison_response(result)
+                st.session_state.last_match = result
     st.session_state.messages.extend(
         [{"role": "user", "content": question}, {"role": "assistant", "content": response}]
     )

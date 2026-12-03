@@ -1,29 +1,83 @@
 # Local data notes
 
-## What is available
+## Inputs
 
-The project uses the CSV files already present in `data/`:
+The project reads these local files from `data/`:
 
-| File | Rows sampled from | Trip fields used |
-|---|---|---|
-| `Taxi_Trips.csv` | Taxi | Start/end timestamps, seconds, miles, fare, tips, tolls, extras, trip total, pickup/drop-off community area |
-| `TNP_Trips.csv` | TNP | Start/end timestamps, seconds, miles, fare, tip, additional charges, trip total, shared/pool flags, Chicago-percent fields, community areas |
-| `TNP_Trips_pt2.csv` | TNP continuation | Same TNP fields |
+| File | Purpose |
+|---|---|
+| `Taxi_Trips.csv` | Taxi trip records |
+| `TNP_Trips.csv` | TNP trip records |
+| `TNP_Trips_pt2.csv` | Continuation of the TNP export |
+| `Boundaries.csv` | City of Chicago's 77 official community-area polygons |
 
-These are the actual local CSV headers inspected for this project. The taxi file contains 23 columns and the TNP files contain 24. The pipeline scan found 5,429,389 taxi rows dated 2025-01-01 through 2026-11-01, and 15,379,149 TNP rows dated 2026-01-01 through 2026-10-31. The current local TNP files contain no 2025 trips, so taxi/TNP trends cannot be compared over the same period for 2025. These are local-file observations, not claims about the full City Portal dataset or its update cadence. Exact coverage is recalculated by the pipeline and written to `reports/source_data_summary.csv`.
+The boundary CSV must contain `AREA_NUMBE`, `COMMUNITY`, and `the_geom` WKT
+columns. The trip exports must retain the City-provided headers used by
+`src/final_project.py`. Large trip exports and address-derived caches are
+local data and are not committed.
 
-## Method and caveats
+## Sampling and cleaning
 
-- The CSVs are scanned in chunks and 0.5% is sampled from each chunk with a fixed seed (`42`); TNP files are handled separately, then deduplicated by trip ID. This is a reproducible working sample, not the full population. Monthly and mode counts in reports are sample counts.
-- This project did not redownload data or independently retrieve current Socrata metadata. Dataset title/date range, update cadence, privacy-rounding policy, and whether the taxi URL slug is current should be checked against the portal before publication.
-- Timestamps are used at their provided precision; trip locations in the cost model are represented using community-area IDs because these are present in both local files. The web app's displayed coordinate rectangle is derived from the observed centroid lookup; it is only a supported-input filter, not an official city boundary.
-- Taxi records with missing community areas are excluded. TNP records with missing Chicago-share values or less than 80% of trip time or distance in Chicago are excluded; shared and pooled rides are retained for summaries and flagged, but excluded from the cost models.
-- The modeled target is the reported `Trip Total` minus the reported tip (`Tips` for taxi, `Tip` for TNP). Tips are discretionary and vary by rider, so excluding them makes trip costs more consistent to compare. The pre-tip total still includes recorded charges; the original `Trip Total` including tips is retained separately for comparison.
-- Cleaning removes rows with missing required fields, nonpositive duration/distance/fare, duration above 240 minutes, or speed above 80 mph. Counts are reported per mode; source-scope counts and cleaned sampled counts are separately identified.
-- The current local trip files contain 11 community-area IDs and 93 distinct observed pickup/drop-off coordinate pairs. The pipeline writes these to `data/processed/community_area_centroids.csv` and summarizes them in `reports/centroid_analysis.md`. When the user submits a trip, the website sends uncached addresses to Nominatim, then assigns coordinates to the nearest observed centroid within 2 km. It also checks that the coordinates fall inside the rectangle shown on the map. This is a nearest-point approximation; the dataset is missing most Chicago community-area IDs and official zone polygons, so the assignment can be inaccurate near borders and rejects points too far from the observed locations. It is not authoritative point-in-polygon matching.
+- The pipeline scans the trip files in 200,000-row chunks, includes trips
+  starting on or after January 1, 2025, and takes a reproducible 1% random
+  sample from each in-scope chunk (seed `42`). It deduplicates trip IDs. The
+  sample is not a census and does not guarantee every calendar day is present;
+  reported counts are sample counts.
+- Pickup and drop-off community-area IDs are normalized to integer strings
+  and must be valid Chicago area numbers from 1 through 77. No downtown
+  coordinate rectangle is applied, so eligible trips throughout Chicago can
+  contribute to training when present in the input files. A full scan of the
+  current local trip files found only 11 distinct area IDs, so the present
+  training data is not citywide. Trip coordinates are not model inputs.
+- Cleaning removes rows with missing required values, nonpositive fare,
+  distance, or duration, duration above 240 minutes, or average speed above
+  80 mph. TNP records are excluded if either Chicago-share field is missing or
+  below 80%. Shared or pooled TNP rides are retained for descriptive summaries
+  but excluded from cost-model training.
+- The target is reported `Trip Total` minus reported tips (`Tips` for taxi,
+  `Tip` for TNP). Tips are discretionary; the pre-tip total still includes
+  other recorded charges.
 
-The project cannot distinguish causal price drivers or observe live TNP surge quotes.
+## Community-area coverage and address matching
 
-## Transit and chatbot
+The source trip fields already contain community-area IDs, which are used as
+categorical model features. The official boundaries serve a different purpose:
+they convert an address geocoded to latitude/longitude into the area ID
+required by the model. `src/geo.py` loads and validates the 77 WKT polygons
+from `data/Boundaries.csv`, then assigns coordinates by point-in-polygon.
+Locations outside the polygons and points that fall ambiguously on a shared
+boundary are rejected.
 
-No verified OpenTripPlanner instance or local CTA/Pace/Metra GTFS graph is included. Current official fares have not been independently checked here. When a trip is submitted, the web app sends the resulting coordinates to public OSRM for road distance and estimated duration; the route duration is not live traffic. It uses those values with the assigned community-area IDs and requested trip time for taxi/TNP estimates, and explicitly reports transit as unavailable.
+Having a polygon for an area does not mean the model has training examples
+there. The chronological model split tracks pickup and drop-off support
+separately for taxi and TNP. The website only estimates trips when both
+endpoint areas were represented in that mode's training data.
+`reports/area_coverage.csv` lists the training-trip counts for all 77 areas and
+both endpoints, making any unsupported areas visible.
+
+## Source limitations
+
+The [City privacy story](https://data.cityofchicago.org/stories/s/82d7-i4i2)
+explains that precise passenger GPS locations are not published and trip times
+are rounded to 15-minute intervals. When a Census Tract and 15-minute window
+contains two or fewer unique trips, the location is generalized to the
+Community Area level; the City reports that about one-third of Census Tract
+values are blank for this reason. Other blank tract values may be missing or
+reflect trips outside Chicago. Fares are rounded to the nearest $2.50 and tips
+to the nearest $1.00. The model does not use Census Tracts.
+
+The sample is an observational record of trips, not a random sample of all
+possible trips or users. Model associations are not causal findings, and
+historical estimates are not live fare quotes. Taxi and TNP files also have
+different date coverage, so comparisons should be limited to overlapping
+periods when making time-based claims.
+
+## Routing and transit
+
+The app displays a notice that submitting a trip sends uncached addresses to
+Nominatim for geocoding and coordinates to public OSRM for routing; it does not
+show a separate consent checkbox. The geocoding helper itself disables network
+access by default, and the website enables it for a submitted comparison. Route
+duration is not live traffic. No verified OpenTripPlanner instance, local
+CTA/Pace/Metra GTFS graph, or current fare source is configured, so
+public-transit routes and fares remain unavailable.

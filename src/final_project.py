@@ -19,23 +19,19 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-try:
-    from .geo import MAX_CENTROID_DISTANCE_KM
-except ImportError:
-    from geo import MAX_CENTROID_DISTANCE_KM
-
-
 ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = ROOT / "data"
 OUTPUT_DIR = ROOT / "reports"
 FIGURE_DIR = OUTPUT_DIR / "figures"
 MODEL_DIR = ROOT / "models"
 SEED = 42
-SAMPLE_FRACTION = 0.005
+SAMPLE_FRACTION = 0.01
 CHUNK_SIZE = 200_000
 START_DATE = pd.Timestamp("2025-01-01")
 MAX_DURATION_MIN = 240
 MAX_SPEED_MPH = 80
+COMMUNITY_AREA_MIN = 1
+COMMUNITY_AREA_MAX = 77
 
 SOURCES = {
     "taxi": {
@@ -43,9 +39,7 @@ SOURCES = {
         "columns": [
             "Trip ID", "Trip Start Timestamp", "Trip End Timestamp",
             "Trip Seconds", "Trip Miles", "Pickup Community Area",
-            "Dropoff Community Area", "Fare", "Tips", "Tolls", "Extras",
-            "Trip Total", "Pickup Centroid Latitude", "Pickup Centroid Longitude",
-            "Dropoff Centroid Latitude", "Dropoff Centroid Longitude",
+            "Dropoff Community Area", "Fare", "Tips", "Tolls", "Extras", "Trip Total",
         ],
     },
     "tnp": {
@@ -56,8 +50,6 @@ SOURCES = {
             "Dropoff Community Area", "Fare", "Tip", "Additional Charges",
             "Trip Total", "Shared Trip Match", "Trips Pooled",
             "Percent Time Chicago", "Percent Distance Chicago",
-            "Pickup Centroid Latitude", "Pickup Centroid Longitude",
-            "Dropoff Centroid Latitude", "Dropoff Centroid Longitude",
         ],
     },
 }
@@ -83,19 +75,29 @@ def _as_fraction(values: pd.Series) -> pd.Series:
     ) / 100
 
 
+def _community_area_id(values: pd.Series) -> pd.Series:
+    """Normalize valid Chicago community-area numbers to integer strings."""
+    numbers = _number(values)
+    valid = (
+        numbers.between(COMMUNITY_AREA_MIN, COMMUNITY_AREA_MAX)
+        & numbers.mod(1).eq(0)
+    )
+    normalized = pd.Series(pd.NA, index=values.index, dtype="string")
+    normalized.loc[valid] = numbers.loc[valid].astype("int64").astype("string")
+    return normalized
+
+
 def load_sample(
     data_dir: Path = DATA_DIR,
     sample_fraction: float = SAMPLE_FRACTION,
     seed: int = SEED,
-) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Read local source CSVs in chunks and take a reproducible sample."""
     if not 0 < sample_fraction <= 1:
         raise ValueError("sample_fraction must be greater than 0 and at most 1")
     rng = np.random.default_rng(seed)
     sample_parts: list[pd.DataFrame] = []
     source_stats: list[dict[str, Any]] = []
-    centroid_count_parts: list[pd.DataFrame] = []
-
     for mode, spec in SOURCES.items():
         mode_parts: list[pd.DataFrame] = []
         total_rows = 0
@@ -114,41 +116,6 @@ def load_sample(
                 low_memory=False,
             ):
                 total_rows += len(chunk)
-                for area_col, latitude_col, longitude_col in (
-                    (
-                        "Pickup Community Area",
-                        "Pickup Centroid Latitude",
-                        "Pickup Centroid Longitude",
-                    ),
-                    (
-                        "Dropoff Community Area",
-                        "Dropoff Centroid Latitude",
-                        "Dropoff Centroid Longitude",
-                    ),
-                ):
-                    points = chunk[[area_col, latitude_col, longitude_col]].copy()
-                    points["community_area"] = points[area_col].astype("string").str.strip()
-                    points["latitude"] = pd.to_numeric(points[latitude_col], errors="coerce")
-                    points["longitude"] = pd.to_numeric(points[longitude_col], errors="coerce")
-                    points = points.loc[
-                        points["community_area"].notna()
-                        & ~points["community_area"].isin(["", "0", "nan"])
-                        & points["latitude"].notna()
-                        & points["longitude"].notna(),
-                        ["community_area", "latitude", "longitude"],
-                    ]
-                    if not points.empty:
-                        points["latitude"] = points["latitude"].round(6)
-                        points["longitude"] = points["longitude"].round(6)
-                        centroid_count_parts.append(
-                            points.groupby(
-                                ["community_area", "latitude", "longitude"],
-                                observed=True,
-                            )
-                            .size()
-                            .rename("observations")
-                            .reset_index()
-                        )
                 starts = pd.to_datetime(
                     chunk["Trip Start Timestamp"],
                     format="%m/%d/%Y %I:%M:%S %p",
@@ -188,22 +155,9 @@ def load_sample(
                 "sample_fraction": sample_fraction,
             }
         )
-    if not centroid_count_parts:
-        raise ValueError("No usable community-area centroid coordinates were found")
-    centroids = (
-        pd.concat(centroid_count_parts, ignore_index=True)
-        .groupby(["community_area", "latitude", "longitude"], observed=True)[
-            "observations"
-        ]
-        .sum()
-        .reset_index()
-        .sort_values(["community_area", "observations"], ascending=[True, False])
-        .reset_index(drop=True)
-    )
     return (
         pd.concat(sample_parts, ignore_index=True),
         pd.DataFrame(source_stats),
-        centroids,
     )
 
 
@@ -242,16 +196,17 @@ def standardize_and_clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame
                 + _number(source["Extras"]).fillna(0)
             )
         total_cost = _number(source["Trip Total"])
-        pickup = source["Pickup Community Area"].astype("string").str.strip()
-        dropoff = source["Dropoff Community Area"].astype("string").str.strip()
+        pickup = _community_area_id(source["Pickup Community Area"])
+        dropoff = _community_area_id(source["Dropoff Community Area"])
 
-        missing = (
+        missing_required = (
             start.isna() | end.isna() | duration_seconds.isna() | distance.isna()
-            | fare.isna() | total_cost.isna() | pickup.isna() | dropoff.isna()
-            | pickup.isin(["", "0", "nan"]) | dropoff.isin(["", "0", "nan"])
+            | fare.isna() | total_cost.isna()
         )
-        missing_count = int(missing.sum())
-        keep = ~missing
+        invalid_area = pickup.isna() | dropoff.isna()
+        missing_count = int(missing_required.sum())
+        invalid_area_count = int((~missing_required & invalid_area).sum())
+        keep = ~(missing_required | invalid_area)
 
         seconds = duration_seconds.loc[keep]
         miles = distance.loc[keep]
@@ -332,6 +287,7 @@ def standardize_and_clean(raw: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame
                 "rows_in_sample": input_rows,
                 "duplicate_ids_removed": duplicates,
                 "missing_or_unparseable_removed": missing_count,
+                "invalid_community_area_removed": invalid_area_count,
                 "invalid_distance_duration_fare_removed": invalid_count,
                 "outside_chicago_share_removed": outside_count,
                 "rows_out": len(clean),
@@ -502,6 +458,16 @@ def train_models(trips: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, dict[str,
             "selected_model": selected_name,
             "residual_quantiles": (float(low_residual), float(high_residual)),
             "features": MODEL_FEATURES,
+            "supported_pickup_zones": sorted(train["pickup_zone"].unique().tolist()),
+            "supported_dropoff_zones": sorted(train["dropoff_zone"].unique().tolist()),
+            "training_pickup_zone_counts": {
+                str(zone): int(count)
+                for zone, count in train["pickup_zone"].value_counts().items()
+            },
+            "training_dropoff_zone_counts": {
+                str(zone): int(count)
+                for zone, count in train["dropoff_zone"].value_counts().items()
+            },
             "training_start": train["trip_start"].min(),
             "training_end": train["trip_start"].max(),
             "calibration_start": validation["trip_start"].min(),
@@ -549,6 +515,16 @@ def estimate_cost(
         ]
     )
     fitted = models[normalized_mode]
+    for zone, field, label in (
+        (str(pickup_zone), "supported_pickup_zones", "pickup"),
+        (str(dropoff_zone), "supported_dropoff_zones", "drop-off"),
+    ):
+        supported_zones = fitted.get(field)
+        if supported_zones is not None and zone not in supported_zones:
+            raise ValueError(
+                f"Community area {zone} has no {normalized_mode} {label} trips "
+                "in the model's training data; an estimate is unavailable."
+            )
     if fitted.get("selected_model", "gradient boosting") == "linear baseline":
         prediction = fitted["baseline"].predict(row[NUMERIC_FEATURES[:2]])
     else:
@@ -774,83 +750,38 @@ def create_analysis(trips: pd.DataFrame, metrics: pd.DataFrame) -> pd.DataFrame:
     return summary
 
 
-def create_centroid_analysis(centroids: pd.DataFrame) -> pd.DataFrame:
-    """Write a lookup and inspect the coverage of observed centroid coordinates."""
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    FIGURE_DIR.mkdir(parents=True, exist_ok=True)
-    summary_rows = []
-    for area, group in centroids.groupby("community_area", sort=True):
-        dominant = group.loc[group["observations"].idxmax()]
-        summary_rows.append(
-            {
-                "community_area": area,
-                "observed_centroid_pairs": len(group),
-                "coordinate_observations": int(group["observations"].sum()),
-                "dominant_latitude": dominant["latitude"],
-                "dominant_longitude": dominant["longitude"],
-                "dominant_pair_observations": int(dominant["observations"]),
-            }
-        )
-    summary = pd.DataFrame(summary_rows)
-    summary.to_csv(OUTPUT_DIR / "community_area_centroid_summary.csv", index=False)
-    fig, ax = plt.subplots(figsize=(8, 8))
-    for index, (area, group) in enumerate(centroids.groupby("community_area", sort=True)):
-        sizes = 14 + np.log1p(group["observations"].to_numpy()) * 4
-        ax.scatter(
-            group["longitude"],
-            group["latitude"],
-            s=sizes,
-            alpha=0.65,
-            label=f"Area {area}",
-        )
-        dominant = group.loc[group["observations"].idxmax()]
-        ax.annotate(
-            str(area),
-            (dominant["longitude"], dominant["latitude"]),
-            xytext=(3, 3),
-            textcoords="offset points",
-            fontsize=8,
-        )
-    ax.set(
-        title=(
-            f"Observed trip centroid coordinates: {centroids['community_area'].nunique()} "
-            f"community areas, {len(centroids)} coordinate pairs"
-        ),
-        xlabel="Longitude",
-        ylabel="Latitude",
-    )
-    ax.set_aspect("equal", adjustable="datalim")
-    ax.legend(title="Community area", loc="best", fontsize=8)
-    fig.tight_layout()
-    fig.savefig(FIGURE_DIR / "observed_trip_centroids.png", dpi=160)
-    plt.close(fig)
-
-    report_lines = [
-        "# Local centroid coverage",
-        "",
-        f"The source CSVs contain {len(centroids)} distinct observed coordinate pairs "
-        f"across {centroids['community_area'].nunique()} community-area IDs.",
-        "The assignment helper selects the nearest observed point using great-circle distance "
-        f"and rejects matches farther than {MAX_CENTROID_DISTANCE_KM:g} km.",
-        "This is an approximation based on the trip files, not a community-area boundary lookup. "
-        "Addresses outside the represented area IDs or farther than the threshold are rejected.",
-        "",
-        summary.to_string(index=False),
-    ]
-    (OUTPUT_DIR / "centroid_analysis.md").write_text(
-        "\n".join(report_lines), encoding="utf-8"
-    )
-    return summary
+def create_area_coverage(fitted: dict[str, dict[str, Any]]) -> pd.DataFrame:
+    """Write the community areas represented in each mode's training split."""
+    rows: list[dict[str, Any]] = []
+    for mode, result in fitted.items():
+        for endpoint, counts_key in (
+            ("pickup", "training_pickup_zone_counts"),
+            ("dropoff", "training_dropoff_zone_counts"),
+        ):
+            counts = result[counts_key]
+            for community_area in range(COMMUNITY_AREA_MIN, COMMUNITY_AREA_MAX + 1):
+                area = str(community_area)
+                training_count = int(counts.get(area, 0))
+                rows.append(
+                    {
+                        "mode": mode,
+                        "endpoint": endpoint,
+                        "community_area": area,
+                        "training_trip_count": training_count,
+                        "has_training_support": training_count > 0,
+                    }
+                )
+    coverage = pd.DataFrame(rows)
+    coverage.to_csv(OUTPUT_DIR / "area_coverage.csv", index=False)
+    return coverage
 
 
 def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
-    raw_sample, source_stats, centroids = load_sample(sample_fraction=sample_fraction)
+    raw_sample, source_stats = load_sample(sample_fraction=sample_fraction)
     trips, quality = standardize_and_clean(raw_sample)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     (DATA_DIR / "processed").mkdir(parents=True, exist_ok=True)
-    centroids.to_csv(DATA_DIR / "processed" / "community_area_centroids.csv", index=False)
-    create_centroid_analysis(centroids)
     source_stats.to_csv(OUTPUT_DIR / "source_data_summary.csv", index=False)
     quality.to_csv(OUTPUT_DIR / "data_quality.csv", index=False)
     try:
@@ -860,6 +791,7 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
             "Saving Parquet requires pyarrow or fastparquet. Install requirements.txt."
         ) from exc
     metrics, fitted = train_models(trips)
+    area_coverage = create_area_coverage(fitted)
     joblib.dump(fitted, MODEL_DIR / "cost_models.joblib")
     summary = create_analysis(trips, metrics)
     metrics_for_json = metrics.copy()
@@ -872,6 +804,14 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
                 "tip_policy": "Reported tips are excluded because they are discretionary and vary by rider.",
                 "features": MODEL_FEATURES,
                 "sample_fraction": sample_fraction,
+                "community_area_training_support": {
+                    mode: {
+                        "pickup_areas": len(result["supported_pickup_zones"]),
+                        "dropoff_areas": len(result["supported_dropoff_zones"]),
+                        "total_chicago_areas": COMMUNITY_AREA_MAX,
+                    }
+                    for mode, result in fitted.items()
+                },
                 "training_periods": {
                     mode: {
                         "train_start": str(result["training_start"]),
@@ -887,7 +827,7 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
                 "metrics": metrics_for_json.to_dict(orient="records"),
                 "limitations": [
                     "Estimates reflect historical data, not live quotes or surge prices.",
-                    "The cost model uses community-area IDs; address matching is a separate approximate web-app step.",
+                    "Address matching uses official community-area boundaries, but areas without training trips cannot be estimated.",
                     "Transit routing and fares are unavailable until a verified OTP/GTFS service is configured.",
                 ],
             },
@@ -929,6 +869,24 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
             f"(n={int(high_hour['sample_size']):,}) in this sample."
         )
     busiest_route = pd.read_csv(OUTPUT_DIR / "busiest_routes.csv").iloc[0]
+    area_support = {
+        mode: {
+            endpoint: int(
+                area_coverage.loc[
+                    area_coverage["mode"].eq(mode)
+                    & area_coverage["endpoint"].eq(endpoint),
+                    "has_training_support",
+                ].sum()
+            )
+            for endpoint in ("pickup", "dropoff")
+        }
+        for mode in ("taxi", "tnp")
+    }
+    area_support_text = "; ".join(
+        f"{mode}: {counts['pickup']}/{COMMUNITY_AREA_MAX} pickup and "
+        f"{counts['dropoff']}/{COMMUNITY_AREA_MAX} drop-off areas"
+        for mode, counts in area_support.items()
+    )
     report_lines = [
         "# Final project: Chicago taxi vs TNP",
         "",
@@ -948,9 +906,9 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
         ],
         "",
         (
-            f"Centroid analysis found {len(centroids)} observed coordinate pairs across "
-            f"{centroids['community_area'].nunique()} area IDs. Address assignment uses a "
-            f"{MAX_CENTROID_DISTANCE_KM:g} km nearest-centroid limit and is approximate."
+            "The website matches addresses to official Chicago community-area polygons. "
+            f"The model only estimates areas represented in its chronological training split: "
+            f"{area_support_text}."
         ),
         "",
         "## Mode summary",
@@ -1008,7 +966,7 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
         "",
         "- 2026 is incomplete; the time series describes the observed period, not year-over-year change.",
         "- The target is Trip Total minus reported tips (the pre-tip total). Tips are excluded because they are discretionary and vary by rider, making trip costs more consistent to compare.",
-        "- Source data has community-area IDs but no official boundaries; the website's address matching uses a nearest-observed-centroid approximation.",
+        "- Address matching uses the supplied official community-area boundaries. Estimates are limited to areas with training records; see `area_coverage.csv`.",
         "- The website estimates road distance and duration through public OSRM when a trip is submitted; route duration is not live traffic.",
         "- Historical estimates are not live fare quotes; surge/pricing changes may not be represented.",
         "- No verified OTP instance, GTFS bundle, or current fare source is configured, so transit results are not fabricated.",
@@ -1054,7 +1012,8 @@ def run_pipeline(sample_fraction: float = SAMPLE_FRACTION) -> None:
         "## Known limits",
         "",
         "- Estimates are historical and are not live fare quotes.",
-        "- Address matching is a separate approximate web-app step; the cost model itself uses community-area IDs.",
+        f"- Training-set area coverage by mode and endpoint (details in `reports/area_coverage.csv`): {area_support_text}.",
+        "- Official polygons map coordinates to community areas but do not add trip training data for areas absent from the source records.",
         "- Public OSRM provides estimated road distance and duration, not live traffic.",
         "- HistGradientBoosting feature associations do not establish causal price effects.",
         "- Interval coverage is empirical and may drift as fare policies or market conditions change.",

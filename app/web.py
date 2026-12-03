@@ -9,7 +9,7 @@ import streamlit as st
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = PROJECT_ROOT / "models" / "cost_models.joblib"
-CENTROID_PATH = PROJECT_ROOT / "data" / "processed" / "community_area_centroids.csv"
+BOUNDARY_PATH = PROJECT_ROOT / "data" / "Boundaries.csv"
 FIGURE_DIR = PROJECT_ROOT / "reports" / "figures"
 ESTIMATOR_PATH = Path(__file__).with_name("estimator.py")
 
@@ -17,8 +17,11 @@ st.set_page_config(page_title="Chicago Trip Cost Chat", page_icon="🚕", layout
 estimator_tab, visualizations_tab = st.tabs(["Trip estimator", "Visualizations"])
 
 with estimator_tab:
-    if not MODEL_PATH.is_file() or not CENTROID_PATH.is_file():
-        st.error("Project outputs are missing. Run `python src/final_project.py` first.")
+    if not MODEL_PATH.is_file() or not BOUNDARY_PATH.is_file():
+        st.error(
+            "The trained models or `data/Boundaries.csv` are missing. "
+            "Add the official boundary file and run `python src/final_project.py` first."
+        )
     else:
         runpy.run_path(str(ESTIMATOR_PATH))
 
@@ -40,7 +43,6 @@ with visualizations_tab:
                 "cost_per_mile_by_weekday": "Cost per mile by weekday",
                 "median_cost_by_hour": "Median cost per mile by pickup hour",
                 "monthly_and_distance": "Monthly trips and cost relationships",
-                "observed_trip_centroids": "Observed trip centroids",
                 "pickup_zone_costs": "Median cost per mile by pickup area",
             }
             columns = st.columns(2)

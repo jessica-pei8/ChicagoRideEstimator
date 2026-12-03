@@ -10,25 +10,26 @@
 
 ## Chronological periods and selected models
 
-- Taxi: train 2025-01-01 00:45:00 to 2026-02-28 04:30:00; calibrate 2026-02-28 05:45:00 to 2026-06-26 22:30:00; test 2026-06-26 23:15:00 to 2026-10-31 23:45:00; selected `gradient boosting` by validation MAE.
-- TNP: train 2026-01-01 00:00:00 to 2026-07-02 22:00:00; calibrate 2026-07-02 22:15:00 to 2026-09-01 10:00:00; test 2026-09-01 10:15:00 to 2026-10-31 23:45:00; selected `linear baseline` by validation MAE.
+- Taxi: train 2025-01-01 00:45:00 to 2026-02-25 14:30:00; calibrate 2026-02-25 14:45:00 to 2026-06-26 10:30:00; test 2026-06-26 10:45:00 to 2026-11-01 00:00:00; selected `gradient boosting` by validation MAE.
+- TNP: train 2026-01-01 00:00:00 to 2026-07-02 19:00:00; calibrate 2026-07-02 19:15:00 to 2026-09-01 07:30:00; test 2026-09-01 07:45:00 to 2026-10-31 23:45:00; selected `linear baseline` by validation MAE.
 
 mode                                model  selected_for_estimates  validation_mae_dollars  train_rows  validation_rows  test_rows          test_start            test_end  mae_dollars  rmse_dollars  mape  interval_coverage_10_90
-taxi                      linear baseline                   False                   1.820       14910             5228       5075 2026-06-26 23:15:00 2026-10-31 23:45:00        1.963         4.846 0.142                    0.780
-taxi                    gradient boosting                    True                   1.790       14910             5228       5075 2026-06-26 23:15:00 2026-10-31 23:45:00        1.973         4.358 0.155                    0.756
-taxi   gradient boosting | short (0-3 mi)                    True                   1.790       14910             5228       4591 2026-06-26 23:15:00 2026-10-31 23:45:00        1.881         4.334 0.156                    0.779
-taxi gradient boosting | medium (3-10 mi)                    True                   1.790       14910             5228        478 2026-06-26 23:30:00 2026-10-31 15:30:00        2.707         4.196 0.142                    0.542
-taxi    gradient boosting | long (10+ mi)                    True                   1.790       14910             5228          6 2026-06-29 12:15:00 2026-09-11 18:30:00       13.623        16.985 0.256                    0.167
- tnp                      linear baseline                    True                   3.888       45140            15127      14722 2026-09-01 10:15:00 2026-10-31 23:45:00        4.095         6.204 0.219                    0.798
- tnp                    gradient boosting                   False                   4.029       45140            15127      14722 2026-09-01 10:15:00 2026-10-31 23:45:00        4.148         5.788 0.249                    0.790
- tnp     linear baseline | short (0-3 mi)                    True                   3.888       45140            15127      11737 2026-09-01 10:15:00 2026-10-31 23:45:00        3.808         5.698 0.219                    0.826
- tnp   linear baseline | medium (3-10 mi)                    True                   3.888       45140            15127       2971 2026-09-01 10:30:00 2026-10-31 23:45:00        5.207         7.854 0.215                    0.688
- tnp      linear baseline | long (10+ mi)                    True                   3.888       45140            15127         14 2026-09-03 14:30:00 2026-10-26 16:30:00        9.218        12.968 0.179                    0.429
+taxi                      linear baseline                   False                   1.756       29564            10606      10237 2026-06-26 10:45:00 2026-11-01 00:00:00        1.889         4.454 0.140                    0.771
+taxi                    gradient boosting                    True                   1.721       29564            10606      10237 2026-06-26 10:45:00 2026-11-01 00:00:00        1.909         4.061 0.153                    0.753
+taxi   gradient boosting | short (0-3 mi)                    True                   1.721       29564            10606       9233 2026-06-26 10:45:00 2026-11-01 00:00:00        1.822         4.055 0.154                    0.775
+taxi gradient boosting | medium (3-10 mi)                    True                   1.721       29564            10606        996 2026-06-26 13:15:00 2026-11-01 00:00:00        2.622         3.842 0.138                    0.551
+taxi    gradient boosting | long (10+ mi)                    True                   1.721       29564            10606          8 2026-06-29 03:00:00 2026-09-11 18:30:00       13.732        16.805 0.261                    0.125
+ tnp                      linear baseline                    True                   3.896       90235            30262      29550 2026-09-01 07:45:00 2026-10-31 23:45:00        4.119         6.259 0.220                    0.793
+ tnp                    gradient boosting                   False                   3.933       90235            30262      29550 2026-09-01 07:45:00 2026-10-31 23:45:00        4.085         5.827 0.239                    0.789
+ tnp     linear baseline | short (0-3 mi)                    True                   3.896       90235            30262      23488 2026-09-01 07:45:00 2026-10-31 23:45:00        3.839         5.733 0.221                    0.821
+ tnp   linear baseline | medium (3-10 mi)                    True                   3.896       90235            30262       6032 2026-09-01 07:45:00 2026-10-31 23:45:00        5.193         7.957 0.216                    0.685
+ tnp      linear baseline | long (10+ mi)                    True                   3.896       90235            30262         30 2026-09-03 14:30:00 2026-10-30 21:15:00        7.538        11.241 0.158                    0.567
 
 ## Known limits
 
 - Estimates are historical and are not live fare quotes.
-- Address matching is a separate approximate web-app step; the cost model itself uses community-area IDs.
+- Training-set area coverage by mode and endpoint (details in `reports/area_coverage.csv`): taxi: 9/77 pickup and 10/77 drop-off areas; tnp: 11/77 pickup and 11/77 drop-off areas.
+- Official polygons map coordinates to community areas but do not add trip training data for areas absent from the source records.
 - Public OSRM provides estimated road distance and duration, not live traffic.
 - HistGradientBoosting feature associations do not establish causal price effects.
 - Interval coverage is empirical and may drift as fare policies or market conditions change.

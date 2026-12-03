@@ -1,4 +1,4 @@
-"""Geocoding and approximate assignment to observed Chicago trip centroids."""
+"""Geocoding, Chicago community-area matching, and road routing."""
 
 from __future__ import annotations
 
@@ -12,15 +12,98 @@ from typing import Any
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-import numpy as np
 import pandas as pd
+from shapely import from_wkt
+from shapely.errors import GEOSException
+from shapely.geometry import Point
 
 
 EARTH_RADIUS_KM = 6371.0088
-MAX_CENTROID_DISTANCE_KM = 2.0
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OSRM_ROUTE_URL = "https://router.project-osrm.org/route/v1/driving"
 _last_nominatim_request = 0.0
+
+
+def load_community_areas(boundary_path: Path) -> pd.DataFrame:
+    """Load and validate Chicago's official community-area boundary polygons."""
+    frame = pd.read_csv(boundary_path, dtype="string")
+    required = {"AREA_NUMBE", "COMMUNITY", "the_geom"}
+    missing_columns = required - set(frame.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Community-area boundary file is missing columns: {sorted(missing_columns)}"
+        )
+    area_numbers = pd.to_numeric(frame["AREA_NUMBE"], errors="coerce")
+    valid_area_numbers = (
+        area_numbers.between(1, 77) & area_numbers.mod(1).eq(0)
+    )
+    if not valid_area_numbers.all():
+        raise ValueError("Community-area boundary file contains invalid area numbers")
+    frame["community_area"] = area_numbers.astype("int64").astype("string")
+    if frame["community_area"].duplicated().any():
+        raise ValueError("Community-area boundary file contains duplicate area numbers")
+    if set(frame["community_area"]) != {str(area) for area in range(1, 78)}:
+        raise ValueError(
+            "Community-area boundary file must contain all 77 Chicago areas"
+        )
+    if frame[["COMMUNITY", "the_geom"]].isna().any().any():
+        raise ValueError("Community-area boundary file contains missing names or geometry")
+    try:
+        geometries = from_wkt(frame["the_geom"].to_numpy(dtype=str))
+    except GEOSException as exc:
+        raise ValueError("Community-area boundary file contains invalid WKT geometry") from exc
+    if any(
+        geometry.is_empty
+        or not geometry.is_valid
+        or geometry.geom_type not in {"Polygon", "MultiPolygon"}
+        for geometry in geometries
+    ):
+        raise ValueError("Community-area boundary file contains invalid polygon geometry")
+    return pd.DataFrame(
+        {
+            "community_area": frame["community_area"].to_numpy(),
+            "community_name": frame["COMMUNITY"].to_numpy(),
+            "geometry": geometries,
+        }
+    )
+
+
+def assign_to_community_area(
+    latitude: float,
+    longitude: float,
+    community_areas: pd.DataFrame,
+) -> dict[str, Any]:
+    """Match coordinates to an official area polygon or reject out-of-city points."""
+    _validate_coordinate(latitude, longitude)
+    required = {"community_area", "community_name", "geometry"}
+    missing_columns = required - set(community_areas.columns)
+    if missing_columns:
+        raise ValueError(
+            f"Community-area table is missing columns: {sorted(missing_columns)}"
+        )
+    if community_areas.empty:
+        raise ValueError("Community-area boundary table is empty")
+    point = Point(float(longitude), float(latitude))
+    matches = community_areas.loc[
+        community_areas["geometry"].map(lambda geometry: geometry.covers(point))
+    ]
+    if matches.empty:
+        raise ValueError(
+            "Location is outside the Chicago community-area boundaries; "
+            "use an address within Chicago."
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            "Location falls on an ambiguous community-area boundary; "
+            "use a nearby address away from the boundary."
+        )
+    match = matches.iloc[0]
+    return {
+        "community_area": str(match["community_area"]),
+        "community_name": str(match["community_name"]),
+        "latitude": float(latitude),
+        "longitude": float(longitude),
+    }
 
 
 def _validate_coordinate(latitude: float, longitude: float) -> None:
@@ -28,48 +111,6 @@ def _validate_coordinate(latitude: float, longitude: float) -> None:
         raise ValueError("Latitude and longitude must be finite numbers")
     if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
         raise ValueError("Latitude or longitude is outside its valid range")
-
-
-def coordinate_bounds(centroids: pd.DataFrame) -> dict[str, float]:
-    """Return the coordinate extent represented by the observed centroid table."""
-    required = {"latitude", "longitude"}
-    missing_columns = required - set(centroids.columns)
-    if missing_columns:
-        raise ValueError(f"Centroid table is missing columns: {sorted(missing_columns)}")
-    if centroids.empty:
-        raise ValueError("Centroid table is empty")
-    coordinates = centroids[["latitude", "longitude"]].apply(
-        pd.to_numeric, errors="coerce"
-    )
-    if coordinates.isna().any().any() or not np.isfinite(coordinates.to_numpy()).all():
-        raise ValueError("Centroid table contains invalid coordinates")
-    if (
-        (coordinates["latitude"].lt(-90) | coordinates["latitude"].gt(90)).any()
-        or (coordinates["longitude"].lt(-180) | coordinates["longitude"].gt(180)).any()
-    ):
-        raise ValueError("Centroid table contains coordinates outside valid ranges")
-    return {
-        "latitude_min": float(coordinates["latitude"].min()),
-        "latitude_max": float(coordinates["latitude"].max()),
-        "longitude_min": float(coordinates["longitude"].min()),
-        "longitude_max": float(coordinates["longitude"].max()),
-    }
-
-
-def validate_coordinate_in_bounds(
-    latitude: float, longitude: float, bounds: dict[str, float]
-) -> None:
-    """Reject coordinates outside the extent represented by observed centroids."""
-    _validate_coordinate(latitude, longitude)
-    if not (
-        bounds["latitude_min"] <= latitude <= bounds["latitude_max"]
-        and bounds["longitude_min"] <= longitude <= bounds["longitude_max"]
-    ):
-        raise ValueError(
-            "Location is outside the supported coordinate limits "
-            f"(latitude {bounds['latitude_min']:.6f} to {bounds['latitude_max']:.6f}, "
-            f"longitude {bounds['longitude_min']:.6f} to {bounds['longitude_max']:.6f})."
-        )
 
 
 def get_road_route(
@@ -122,60 +163,6 @@ def get_road_route(
     }
 
 
-def assign_to_nearest_centroid(
-    latitude: float,
-    longitude: float,
-    centroids: pd.DataFrame,
-    max_distance_km: float = MAX_CENTROID_DISTANCE_KM,
-) -> dict[str, Any]:
-    """Return the closest observed centroid's community area if it is nearby."""
-    _validate_coordinate(latitude, longitude)
-    if not math.isfinite(max_distance_km) or max_distance_km <= 0:
-        raise ValueError("max_distance_km must be a positive finite number")
-    required = {"community_area", "latitude", "longitude"}
-    missing_columns = required - set(centroids.columns)
-    if missing_columns:
-        raise ValueError(f"Centroid table is missing columns: {sorted(missing_columns)}")
-    if centroids.empty:
-        raise ValueError("Centroid table is empty")
-
-    coordinates = centroids[["latitude", "longitude"]].apply(
-        pd.to_numeric, errors="coerce"
-    )
-    valid = coordinates.notna().all(axis=1)
-    coordinates = coordinates.loc[valid]
-    candidates = centroids.loc[valid]
-    if candidates.empty:
-        raise ValueError("Centroid table contains no valid coordinates")
-    lat1 = np.radians(float(latitude))
-    lon1 = np.radians(float(longitude))
-    lat2 = np.radians(coordinates["latitude"].to_numpy(dtype=float))
-    lon2 = np.radians(coordinates["longitude"].to_numpy(dtype=float))
-    delta_lat = lat2 - lat1
-    delta_lon = lon2 - lon1
-    haversine = (
-        np.sin(delta_lat / 2) ** 2
-        + np.cos(lat1) * np.cos(lat2) * np.sin(delta_lon / 2) ** 2
-    )
-    distances = 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(haversine, 0, 1)))
-    nearest_position = int(np.argmin(distances))
-    distance_km = float(distances[nearest_position])
-    nearest = candidates.iloc[nearest_position]
-    area = str(nearest["community_area"])
-    if distance_km > max_distance_km:
-        raise ValueError(
-            f"Nearest observed centroid is community area {area}, "
-            f"{distance_km:.2f} km away; the {max_distance_km:g} km limit "
-            "prevents an unreliable assignment."
-        )
-    return {
-        "community_area": area,
-        "centroid_latitude": float(nearest["latitude"]),
-        "centroid_longitude": float(nearest["longitude"]),
-        "distance_km": distance_km,
-    }
-
-
 def geocode_address(
     address: str,
     *,
@@ -183,7 +170,7 @@ def geocode_address(
     cache_path: Path,
     allow_network: bool = False,
 ) -> dict[str, Any]:
-    """Geocode one address through Nominatim after explicit online consent.
+    """Geocode one address through Nominatim when network access is enabled.
 
     The cache is keyed by a one-way hash so it does not persist the raw address.
     """

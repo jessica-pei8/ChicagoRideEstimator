@@ -6,3 +6,4 @@ joblib==1.6.0
 pyarrow==26.0.1
 streamlit==1.68.0
 pydeck==0.9.3
+shapely==2.0.6

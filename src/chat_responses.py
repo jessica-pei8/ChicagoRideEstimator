@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 
 _PROJECT_TOPICS = (
@@ -57,12 +58,37 @@ _PROJECT_TOPICS = (
     "weekend",
 )
 
+_TRIP_REQUEST = re.compile(
+    r"^(?:can you\s+)?(?:please\s+)?(?:compare|estimate|calculate|price)"
+    r"(?:\s+(?:(?:a|the)\s+)?(?:(?:taxi|tnp|rideshare)(?:\s+trip)?|trip|costs?))?"
+    r"\s+from\s+(?P<pickup>.+?)\s+to\s+(?P<dropoff>.+?)"
+    r"(?:\s+on\s+(?P<trip_start>\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2})?))?"
+    r"\s*[?.!]*$",
+    re.IGNORECASE,
+)
+
 
 def _mentions(text: str, terms: tuple[str, ...]) -> bool:
     return any(
         re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text) is not None
         for term in terms
     )
+
+
+def parse_trip_request(
+    message: str,
+) -> tuple[str, str, datetime | None] | None:
+    """Parse an explicit chat request such as 'Compare from A to B on YYYY-MM-DD HH:MM'."""
+    match = _TRIP_REQUEST.fullmatch(" ".join(message.split()))
+    if match is None:
+        return None
+    pickup = match.group("pickup").strip().rstrip(",;")
+    dropoff = match.group("dropoff").strip().rstrip(",;")
+    if not pickup or not dropoff:
+        raise ValueError("Both pickup and drop-off addresses are required.")
+    trip_start_text = match.group("trip_start")
+    trip_start = datetime.fromisoformat(trip_start_text) if trip_start_text else None
+    return pickup, dropoff, trip_start
 
 
 def project_chat_response(question: str) -> str:
@@ -122,10 +148,14 @@ def project_chat_response(question: str) -> str:
         ),
     ):
         return (
-            "When you submit a trip, an uncached address is geocoded by Nominatim and "
-            "matched to the nearest observed trip centroid. The 2 km limit rejects "
-            "distant matches; this is not an official community-area boundary lookup. "
-            "The resulting coordinates are sent to public OSRM to estimate the driving route."
+            "You can request a trip estimate in the form or chat using "
+            "'Compare from [pickup address] to [drop-off address]'; optionally add "
+            "'on YYYY-MM-DD HH:MM'. When you submit a trip, an uncached address is "
+            "geocoded by Nominatim and "
+            "matched to one of Chicago's official community-area polygons. Addresses "
+            "outside Chicago are rejected, and an estimate is available only when both "
+            "areas have training data for that mode. The resulting coordinates are sent "
+            "to public OSRM to estimate the driving route."
         )
     if _mentions(
         lowered,
@@ -135,8 +165,9 @@ def project_chat_response(question: str) -> str:
             "Cost estimates use the historical trip total before tips, calculated as "
             "Trip Total minus reported tips. Tips are excluded because they are "
             "discretionary and vary by rider, making pre-tip costs more consistent "
-            "to compare. "
-            "Fill in the trip form for a taxi/TNP comparison; estimates are not live quotes."
+            "to compare. You can compare locations in chat using "
+            "'Compare from [pickup address] to [drop-off address]'. Estimates are "
+            "historical, not live quotes."
         )
     if _mentions(
         lowered,
