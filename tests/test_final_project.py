@@ -12,7 +12,7 @@ from shapely import to_wkt
 from shapely.geometry import box
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from chat_responses import parse_trip_request, project_chat_response  # noqa: E402
+from chat_responses import parse_trip_request  # noqa: E402
 from final_project import estimate_cost, standardize_and_clean  # noqa: E402
 from geo import (  # noqa: E402
     assign_to_community_area,
@@ -173,7 +173,7 @@ class EstimateTests(unittest.TestCase):
             estimate_cost(model, "taxi", 4, 20, "2025-03-01", "77", "32")
 
 
-class ChatResponseTests(unittest.TestCase):
+class ChatTripRequestTests(unittest.TestCase):
     def test_chat_trip_request_parses_addresses_and_optional_datetime(self) -> None:
         request = parse_trip_request(
             "Compare a trip from 233 S Wacker Dr, Chicago to "
@@ -198,30 +198,6 @@ class ChatResponseTests(unittest.TestCase):
             parse_trip_request(
                 "Compare from 233 S Wacker Dr to 100 W Randolph St on 2026-99-99"
             )
-
-    def test_chatbot_refuses_unrelated_questions(self) -> None:
-        for question in (
-            "What's the weather forecast?",
-            "What is the cost of groceries?",
-            "How do I train a dog?",
-        ):
-            with self.subTest(question=question):
-                response = project_chat_response(question)
-                self.assertIn(
-                    "only answer questions about this Chicago trip-estimate project",
-                    response,
-                )
-                self.assertIn("can't help with unrelated topics", response)
-
-    def test_chatbot_answers_project_topics(self) -> None:
-        response = project_chat_response("How are pickup zones assigned?")
-        self.assertIn("official community-area polygons", response)
-
-    def test_chatbot_explains_time_of_day_and_cost_relationship(self) -> None:
-        response = project_chat_response("Is time of day related to trip cost?")
-        self.assertIn("cost-per-mile differences by pickup hour and weekday", response)
-        self.assertIn("not proof that time caused", response)
-        self.assertIn("selected TNP model uses only road distance and duration", response)
 
 
 class GeoTests(unittest.TestCase):

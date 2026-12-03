@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -16,8 +17,14 @@ from shapely.geometry import mapping
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
-from chat_responses import parse_trip_request, project_chat_response
+from chat_responses import parse_trip_request
 from final_project import estimate_cost
+from gemini_chat import (
+    DEFAULT_GEMINI_MODEL,
+    GeminiChatError,
+    generate_project_answer,
+    load_project_context,
+)
 from geo import (
     assign_to_community_area,
     geocode_address,
@@ -41,6 +48,12 @@ st.info(
     "Submitting a comparison may send uncached addresses to Nominatim and sends the "
     "resulting coordinates to public OSRM for road distance and duration. Route duration "
     "is not live traffic."
+)
+st.info(
+    "Project questions that are not trip-estimate requests are sent to Google Gemini "
+    "for an answer. Google says free-tier prompts may be used to improve its products; "
+    "avoid sending sensitive information. Structured trip-estimate requests are handled "
+    "separately by this app."
 )
 
 @st.cache_resource
@@ -293,6 +306,8 @@ if "messages" not in st.session_state:
             ),
         }
     ]
+if "gemini_history" not in st.session_state:
+    st.session_state.gemini_history = []
 
 with st.form("trip_request"):
     st.subheader("Trip details")
@@ -398,7 +413,23 @@ if question:
         )
     else:
         if trip_request is None:
-            response = project_chat_response(question)
+            try:
+                response = generate_project_answer(
+                    question,
+                    st.session_state.gemini_history,
+                    load_project_context(PROJECT_ROOT),
+                    api_key=os.environ.get("GEMINI_API_KEY", ""),
+                    model=os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
+                )
+            except (GeminiChatError, OSError) as exc:
+                response = f"Gemini could not answer this question: {exc}"
+            else:
+                st.session_state.gemini_history.extend(
+                    [
+                        {"role": "user", "content": question},
+                        {"role": "assistant", "content": response},
+                    ]
+                )
         else:
             pickup_address, dropoff_address, trip_start = trip_request
             try:
