@@ -154,10 +154,33 @@ area_features = {
     ],
 }
 area_bounds = [geometry.bounds for geometry in community_areas["geometry"]]
-longitude_min = min(bounds[0] for bounds in area_bounds)
-latitude_min = min(bounds[1] for bounds in area_bounds)
-longitude_max = max(bounds[2] for bounds in area_bounds)
-latitude_max = max(bounds[3] for bounds in area_bounds)
+map_longitude_min = min(bounds[0] for bounds in area_bounds)
+map_latitude_min = min(bounds[1] for bounds in area_bounds)
+map_longitude_max = max(bounds[2] for bounds in area_bounds)
+map_latitude_max = max(bounds[3] for bounds in area_bounds)
+cleaning_latitude_min, cleaning_latitude_max = 41.837562, 41.920704
+cleaning_longitude_min, cleaning_longitude_max = -87.680469, -87.608829
+bounds_outline = {
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "type": "Feature",
+            "properties": {"name": "Community-area coordinate bounds"},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [
+                    [
+                        [cleaning_longitude_min, cleaning_latitude_min],
+                        [cleaning_longitude_max, cleaning_latitude_min],
+                        [cleaning_longitude_max, cleaning_latitude_max],
+                        [cleaning_longitude_min, cleaning_latitude_max],
+                        [cleaning_longitude_min, cleaning_latitude_min],
+                    ]
+                ],
+            },
+        }
+    ],
+}
 st.caption(
     f"Official boundaries: {len(community_areas)} community areas. "
     "Training support: "
@@ -178,7 +201,17 @@ map_layers = [
         stroked=True,
         filled=True,
         pickable=True,
-    )
+    ),
+    pdk.Layer(
+        "GeoJsonLayer",
+        data=bounds_outline,
+        get_fill_color=[0, 0, 0, 0],
+        get_line_color=[255, 0, 0, 255],
+        line_width_min_pixels=3,
+        stroked=True,
+        filled=False,
+        pickable=False,
+    ),
 ]
 if "last_match" in st.session_state:
     pickup_icon = (
@@ -234,13 +267,18 @@ st.pydeck_chart(
     pdk.Deck(
         layers=map_layers,
         initial_view_state=pdk.ViewState(
-            latitude=(latitude_min + latitude_max) / 2,
-            longitude=(longitude_min + longitude_max) / 2,
+            latitude=(map_latitude_min + map_latitude_max) / 2,
+            longitude=(map_longitude_min + map_longitude_max) / 2,
             zoom=8.5,
         ),
         tooltip={"text": "Area {community_area}: {community_name}"},
     ),
     width="stretch",
+)
+st.caption(
+    "Red outline shows the downtown Chicago bounds which the data is filtered by: "
+    f"longitude {cleaning_longitude_min:.6f} to {cleaning_longitude_max:.6f}, "
+    f"latitude {cleaning_latitude_min:.6f} to {cleaning_latitude_max:.6f}."
 )
 if "last_match" in st.session_state:
     st.caption("Pickup pins are blue and drop-off pins are red; hover over a pin to see its label.")
