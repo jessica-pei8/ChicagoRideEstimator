@@ -1,5 +1,5 @@
 # Chicago Taxi vs. TNP Trip Analysis
-
+![](website.png)
 A reproducible project that cleans and analyzes Chicago taxi and Transportation
 Network Provider (TNP) trip data, trains historical cost models, and provides a
 Streamlit website for comparing estimated taxi and rideshare costs.

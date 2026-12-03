@@ -195,9 +195,9 @@ map_layers = [
     pdk.Layer(
         "GeoJsonLayer",
         data=area_features,
-        get_fill_color=[40, 100, 170, 35],
-        get_line_color=[30, 70, 120, 210],
-        line_width_min_pixels=1,
+        get_fill_color=[40, 100, 170, 85],
+        get_line_color=[20, 50, 100, 240],
+        line_width_min_pixels=2,
         stroked=True,
         filled=True,
         pickable=True,
